@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mission board prototype</title>
+<style>
+:root {
+  color-scheme: light;
+  --ink: #1b2430; --soft: #5f6b7a; --line: #d6dbe3; --page: #f4f5f7; --panel: #ffffff; --wash: #e9ecf1;
+  --st-start: #2f6fde; --st-working: #178a55; --st-partial: #b57a08; --st-blocked: #c94435; --st-done: #8a94a3;
+  --ok: #178a55; --shadow: 0 10px 30px rgba(10, 20, 40, 0.16); --r: 6px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --ink: #e7ebf1; --soft: #9aa6b5; --line: #343d4a; --page: #13171c; --panel: #1c222a; --wash: #272f3a;
+    --st-start: #74a4ff; --st-working: #4cc98e; --st-partial: #e4b04a; --st-blocked: #f27c70; --st-done: #6f7b8a;
+    --ok: #4cc98e; --shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #e7ebf1; --soft: #9aa6b5; --line: #343d4a; --page: #13171c; --panel: #1c222a; --wash: #272f3a;
+  --st-start: #74a4ff; --st-working: #4cc98e; --st-partial: #e4b04a; --st-blocked: #f27c70; --st-done: #6f7b8a;
+  --ok: #4cc98e; --shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 18px 16px 40px; background: var(--page); color: var(--ink); font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; font-size: 14px; line-height: 1.4; }
+#app { max-width: 1280px; margin: 0 auto; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--st-start); }
+:focus-visible { outline: 2px solid var(--st-start); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+.top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+.next { flex: 1 1 320px; min-width: 0; }
+.next small { color: var(--soft); font-size: 13px; }
+.next h1 { margin: 2px 0 4px; font-size: 26px; line-height: 1.15; font-weight: 650; letter-spacing: -0.01em; }
+.next h1 button, .next p button { all: unset; cursor: pointer; }
+.next h1 button:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.next p { margin: 0; color: var(--soft); }
+.next p button { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.tools { display: flex; gap: 8px; flex-wrap: wrap; }
+.switch { display: inline-flex; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; background: var(--panel); }
+.switch button { border: 0; background: transparent; padding: 6px 12px; }
+.switch button[aria-pressed="true"] { background: var(--ink); color: var(--page); }
+.btn { border: 1px solid var(--line); background: var(--panel); border-radius: var(--r); padding: 6px 11px; }
+.btn:hover { border-color: var(--ink); }
+
+.grid { display: grid; border-top: 1px solid var(--line); }
+.grid.by-status { grid-template-columns: 78px repeat(4, minmax(0, 1fr)); }
+.grid.by-length { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.grid.by-rank { grid-template-columns: minmax(0, 760px); }
+.colhead { padding: 10px 8px 8px; font-weight: 600; display: flex; align-items: baseline; gap: 6px; border-bottom: 1px solid var(--line); }
+.colhead .n, .colhead .hint { color: var(--soft); font-weight: 400; }
+.colhead .hint { font-size: 12px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--st); align-self: center; }
+.lane { padding: 10px 8px 10px 0; border-bottom: 1px solid var(--line); }
+.lane b { display: block; }
+.lane span { color: var(--soft); font-size: 12px; }
+.cell { padding: 8px 6px 14px; border-bottom: 1px solid var(--line); border-left: 1px solid var(--line); min-height: 64px; display: flex; flex-direction: column; gap: 6px; }
+.grid.by-length .cell:nth-of-type(1), .grid.by-rank .cell { border-left: 0; }
+.grid.by-rank .cell { padding-left: 0; }
+.cell.over { background: var(--wash); }
+
+.card { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--st); border-radius: var(--r); padding: 7px 8px 7px 9px; cursor: grab; display: grid; grid-template-columns: auto 1fr; column-gap: 7px; }
+.card:hover { border-color: var(--soft); border-left-color: var(--st); }
+.card:active { cursor: grabbing; }
+.card.dragging { opacity: 0.35; }
+.card .rank { color: var(--soft); font-variant-numeric: tabular-nums; min-width: 1.4em; }
+.card .title { font-weight: 550; overflow-wrap: anywhere; }
+.card .meta { grid-column: 2; color: var(--soft); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.soon { color: var(--st-blocked); font-weight: 600; }
+.chip { color: var(--st); font-weight: 600; }
+.card.flash { animation: flash 1.2s ease-out; }
+@keyframes flash { from { box-shadow: 0 0 0 3px var(--st-start); } to { box-shadow: 0 0 0 3px transparent; } }
+@media (prefers-reduced-motion: reduce) { .card.flash { animation: none; } }
+.dropline { height: 3px; border-radius: 2px; background: var(--ink); margin: -2px 0; }
+
+.donebar { margin-top: 10px; border: 1px dashed var(--line); border-radius: var(--r); padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--soft); }
+.donebar.over { background: var(--wash); border-style: solid; }
+.donebar .card { max-width: 240px; opacity: 0.75; }
+
+.foot { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; margin-top: 22px; }
+h2 { font-size: 14px; margin: 0 0 6px; font-weight: 600; }
+.foot p { margin: 0 0 8px; color: var(--soft); font-size: 13px; }
+.cmd { display: flex; gap: 6px; }
+.field, .cmd input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); min-width: 0; }
+.cmd input { flex: 1; }
+.msg { min-height: 1.4em; font-size: 13px; margin-top: 6px; color: var(--st-blocked); }
+.msg.ok { color: var(--ok); }
+.log { list-style: none; margin: 0; padding: 0; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.5px; max-height: 190px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); }
+.log li { padding: 5px 9px; border-bottom: 1px solid var(--line); }
+.log li:last-child { border-bottom: 0; }
+.log .empty { color: var(--soft); font-family: inherit; }
+.bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 10px; }
+.bar h2 { margin: 0; }
+.linkbtn { border: 0; background: none; padding: 0; color: var(--soft); text-decoration: underline; text-underline-offset: 3px; }
+.linkbtn:hover { color: var(--ink); }
+
+/* mission page */
+.page-top { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.page-top .id { color: var(--soft); }
+.page-title { width: 100%; font-size: 24px; font-weight: 650; letter-spacing: -0.01em; border: 0; border-bottom: 1px solid transparent; background: transparent; padding: 2px 0; margin-bottom: 14px; }
+.page-title:hover, .page-title:focus { border-bottom-color: var(--line); }
+.page { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 26px; align-items: start; }
+.sheet { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 14px 16px; margin-bottom: 16px; }
+.notes { max-width: 78ch; overflow-wrap: anywhere; }
+.notes h3 { font-size: 15px; margin: 14px 0 4px; }
+.notes h3:first-child { margin-top: 0; }
+.notes p { margin: 0 0 8px; }
+.notes ul { margin: 0 0 8px; padding-left: 20px; }
+.notes .empty, .none { color: var(--soft); }
+.notes-edit { width: 100%; min-height: 320px; resize: vertical; border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; background: var(--panel); font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; line-height: 1.5; }
+.item { border-top: 1px solid var(--line); padding: 9px 0; display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; }
+.item:first-of-type { border-top: 0; }
+.item .what { font-weight: 550; overflow-wrap: anywhere; }
+.item .sub { color: var(--soft); font-size: 12.5px; }
+.item details { grid-column: 1 / -1; }
+.item summary { cursor: pointer; color: var(--soft); font-size: 13px; }
+.item pre { white-space: pre-wrap; font: inherit; margin: 6px 0 0; padding: 8px 10px; background: var(--wash); border-radius: 4px; max-width: 78ch; }
+.addform { display: grid; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.addform textarea { min-height: 110px; resize: vertical; }
+.row { display: flex; gap: 6px; flex-wrap: wrap; }
+.row > * { flex: 1 1 120px; }
+.side label { display: block; color: var(--soft); font-size: 13px; margin-bottom: 9px; }
+.side label > .field { display: block; width: 100%; margin-top: 3px; color: var(--ink); }
+.side h2 { margin-top: 16px; }
+.people { display: flex; flex-wrap: wrap; gap: 5px; margin: 3px 0 5px; }
+.person { background: var(--wash); border-radius: 999px; padding: 2px 4px 2px 10px; display: inline-flex; align-items: center; gap: 2px; }
+.x { border: 0; background: none; color: var(--soft); padding: 0 5px; font-size: 15px; line-height: 1; }
+.x:hover { color: var(--st-blocked); }
+.period { display: flex; align-items: center; gap: 4px; margin-bottom: 5px; }
+.period .field { flex: 1; padding: 4px 5px; font-size: 13px; }
+.period span { color: var(--soft); font-size: 12px; }
+.rankrow { display: flex; align-items: center; gap: 6px; margin-top: 3px; color: var(--ink); }
+.rankrow .field { width: 64px; }
+.mini { list-style: none; margin: 0; padding: 0; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; color: var(--soft); }
+.mini li { padding: 3px 0; overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .page { grid-template-columns: 1fr; }
+  .grid.by-status { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid.by-status .lane { grid-column: 1 / -1; border-bottom: 0; padding-bottom: 0; }
+  .grid.by-status .colhead { display: none; }
+  .grid.by-length { grid-template-columns: 1fr; }
+  .foot { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="boardview">
+    <div class="top">
+      <div class="next" id="next"></div>
+      <div class="tools">
+        <div class="switch" role="group" aria-label="Layout">
+          <button type="button" data-view="status">By status</button>
+          <button type="button" data-view="length">By length</button>
+          <button type="button" data-view="rank">By importance</button>
+        </div>
+        <button type="button" class="btn" id="theme"></button>
+      </div>
+    </div>
+    <div id="board"></div>
+    <div class="donebar" id="donebar"></div>
+    <div class="foot">
+      <section>
+        <h2>Change by text</h2>
+        <p>Type a change and press Enter. Examples: <code>M-13 above M-09</code>, <code>M-08 can start</code>, <code>M-10 to top</code>, <code>M-06 note: talk to Dana first</code>, <code>M-11 add Noa</code></p>
+        <div class="cmd"><input id="cmdtext" aria-label="Change line" autocomplete="off" placeholder="M-13 above M-09"><button type="button" class="btn" id="cmdgo">Apply</button></div>
+        <div class="msg" id="msg" role="status"></div>
+      </section>
+      <section>
+        <div class="bar"><h2>What changed</h2><span><button type="button" class="linkbtn" id="undo">Undo last</button> &nbsp; <button type="button" class="linkbtn" id="reset">Reset sample</button></span></div>
+        <ul class="log" id="log"></ul>
+      </section>
+    </div>
+  </div>
+  <div id="pageview" hidden></div>
+</div>
+<script>
+const STATUSES = [
+  { key: 'start', label: 'Can start', words: ['can start', 'ready', 'not started', 'unblocked'] },
+  { key: 'working', label: 'Being worked on', words: ['being worked on', 'worked on', 'working', 'in progress', 'started'] },
+  { key: 'partial', label: 'Partly done', words: ['partly done', 'partly', 'partial', 'parked', 'paused'] },
+  { key: 'blocked', label: 'Blocked on someone', words: ['blocked on someone', 'blocked', 'waiting'] },
+  { key: 'done', label: 'Done', words: ['done', 'finished', 'closed'] }
+];
+const LENGTHS = [
+  { key: 'short', label: 'Short', hint: 'up to 2 weeks' },
+  { key: 'medium', label: 'Medium', hint: 'up to a month' },
+  { key: 'long', label: 'Long', hint: 'over a month' }
+];
+const mk = (title, length, status, people, extra) => Object.assign({ title, length, status, people, waiting: '', due: '', partners: '', notes: '', items: [], periods: [] }, extra || {});
+const SAMPLE = {
+  order: ['M-09','M-01','M-03','M-02','M-06','M-14','M-05','M-12','M-04','M-08','M-11','M-10','M-07','M-13','M-15'],
+  missions: {
+    'M-01': mk('Renew the build server certificates', 'short', 'start', ['Noa'], { due: '2026-12-03', partners: 'IT security', notes: 'Old ones expire on the 5th.' }),
+    'M-02': mk('Move nightly reports to the new database', 'long', 'working', ['Amir', 'Noa'], { due: '2027-02-01', partners: 'Data team', periods: [{ from: '2026-10-12', to: '' }], notes: '# Where it stands\nAmir is on the schema mapping, Noa pairs with him on the cut-over plan.\n\n# Data\n\\\\share\\missions\\M-02\\mapping.xlsx' }),
+    'M-03': mk('Answer the audit questionnaire', 'medium', 'blocked', ['me'], {
+      due: '2026-12-15', waiting: 'Dana in Legal', partners: 'Legal, Finance', periods: [{ from: '2026-11-10', to: '2026-11-18' }],
+      notes: '# Background\nThe yearly audit sends a 40-question form. Sections 1 to 3 cover our systems and are ours to answer. Section 4 is about data retention and needs Legal.\n\n# Where it stands\n- Sections 1 to 3 are written and reviewed by Amir.\n- Section 4 is waiting on Dana. She said end of next week.\n- I need to talk to Yael about question 17, she ran the last restore test.\n\n# Decisions\n- We answer for production only, test environments are out of scope (agreed with the auditor on 12 Nov).\n- Finance owns question 31, I only pass their text along.\n\n# Data\nDraft answers: \\\\share\\missions\\M-03\\answers-v3.docx\nLast year\'s submission: https://intranet.example/audit/2025',
+      items: [
+        { kind: 'mail', title: 'Audit 2026: questionnaire attached', from: 'Auditor', date: '2026-11-09', target: '\\\\share\\missions\\M-03\\mails\\questionnaire.msg', body: 'Hello,\n\nPlease find the 2026 questionnaire attached. We need the completed form by 15 December.\n\nSections 1 to 3 concern your production systems. Section 4 concerns data retention and should be signed by your legal department.' },
+        { kind: 'mail', title: 'RE: Audit scope, test environments', from: 'Auditor', date: '2026-11-12', target: '', body: 'Confirmed: test environments are out of scope this year. Please state that in the cover note.' },
+        { kind: 'mail', title: 'Section 4 timing', from: 'Dana (Legal)', date: '2026-11-18', target: '', body: 'I can get to section 4 at the end of next week. Send me last year\'s answers so I can start from them.' },
+        { kind: 'link', title: 'Last year\'s submission', from: '', date: '', target: 'https://intranet.example/audit/2025', body: '' },
+        { kind: 'link', title: 'Mission folder', from: '', date: '', target: '\\\\share\\missions\\M-03', body: '' }
+      ]
+    }),
+    'M-04': mk('Onboard the new hire', 'medium', 'working', ['me'], { periods: [{ from: '2026-11-17', to: '' }], notes: 'Laptop arrived. Next: pair with Yael on the release flow.' }),
+    'M-05': mk('Fix the flaky login test', 'short', 'partial', ['Yael'], { periods: [{ from: '2026-11-03', to: '2026-11-07' }], notes: 'Yael found the cause, then got pulled onto the release. Half a day left.' }),
+    'M-06': mk('Plan capacity for next quarter', 'medium', 'start', ['me'], { due: '2026-12-20', partners: 'Product' }),
+    'M-07': mk('Replace the old logging library', 'long', 'partial', ['Amir'], { periods: [{ from: '2026-09-01', to: '2026-09-19' }, { from: '2026-10-20', to: '2026-10-31' }], notes: 'Two of five services are done. Parked until the database move ends.' }),
+    'M-08': mk('Review the vendor API proposal', 'short', 'blocked', ['Noa'], { waiting: 'Vendor, revised draft', partners: 'Procurement', notes: 'I need to talk to Noa about the rate limits before we answer.' }),
+    'M-09': mk('Write the incident report for the outage', 'short', 'start', ['Noa'], { due: '2026-11-28', notes: 'Must be Noa, she ran the response.' }),
+    'M-10': mk('Split the billing module out of the main service', 'long', 'start', [], { partners: 'Finance systems', notes: 'Nobody assigned yet. A long one.' }),
+    'M-11': mk('Update the on-call guide', 'short', 'working', ['Yael'], { periods: [{ from: '2026-11-20', to: '' }] }),
+    'M-12': mk('Budget request for test devices', 'medium', 'blocked', ['me'], { due: '2026-12-10', waiting: 'Finance approval', partners: 'Finance', items: [{ kind: 'mail', title: 'Device budget Q1', from: 'Finance', date: '2026-11-12', target: '', body: 'We will review device requests in the first week of December.' }] }),
+    'M-13': mk('Clean up unused cloud accounts', 'short', 'start', []),
+    'M-14': mk('Design review for the mobile sync feature', 'long', 'working', ['Noa', 'Yael'], { due: '2027-01-15', partners: 'Mobile team', periods: [{ from: '2026-11-02', to: '' }], notes: 'Needs a pair: Noa leads, Yael covers the offline cases.' }),
+    'M-15': mk('Archive last year\'s project folders', 'short', 'done', ['Amir'], { periods: [{ from: '2026-11-04', to: '2026-11-06' }] })
+  }
+};
+const KEY = 'mission-board-prototype-v2';
+let state, view = 'status', log = [], history = [], pageId = null, drag = null, editingNotes = false, adding = null, flashId = null;
+
+function load() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY));
+    if (saved && saved.state) { state = saved.state; log = saved.log || []; view = saved.view || 'status'; return; }
+  } catch (e) {}
+  state = JSON.parse(JSON.stringify(SAMPLE));
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify({ state, log, view })); } catch (e) {} }
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const sLabel = (k) => STATUSES.find((s) => s.key === k).label;
+const lLabel = (k) => LENGTHS.find((l) => l.key === k).label;
+const openIds = () => state.order.filter((id) => state.missions[id].status !== 'done');
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+function fmt(d) {
+  if (!d) return '';
+  const date = new Date(d + 'T00:00:00');
+  return date.toLocaleDateString('en-GB', date.getFullYear() === new Date().getFullYear() ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' });
+}
+function dueHtml(d) {
+  const days = Math.round((new Date(d + 'T00:00:00') - new Date(new Date().toDateString())) / 864e5);
+  return '<span' + (days <= 7 ? ' class="soon"' : '') + '>due ' + fmt(d) + '</span>';
+}
+function workText(m) {
+  const p = m.periods || [];
+  if (!p.length) return '';
+  const last = p[p.length - 1];
+  if (!last.to) return (p.length > 1 ? 'on and off, now since ' : 'since ') + fmt(last.from);
+  return (p.length > 1 ? 'on and off, paused ' : 'paused ') + fmt(last.to);
+}
+function linkify(escaped) {
+  return escaped.replace(/(https?:\/\/[^\s<]+|\\\\[^\s<]+)/g, (m) => '<a href="' + (m.startsWith('\\\\') ? 'file:' + m.replace(/\\/g, '/') : m) + '" target="_blank" rel="noopener">' + m + '</a>');
+}
+function rich(text) {
+  let out = '', list = false;
+  esc(text).split('\n').forEach((raw) => {
+    const bullet = raw.match(/^\s*[-*]\s+(.*)$/), head = raw.match(/^#{1,3}\s+(.*)$/);
+    if (bullet) { if (!list) { out += '<ul>'; list = true; } out += '<li>' + linkify(bullet[1]) + '</li>'; return; }
+    if (list) { out += '</ul>'; list = false; }
+    if (head) out += '<h3>' + linkify(head[1]) + '</h3>';
+    else if (raw.trim()) out += '<p>' + linkify(raw) + '</p>';
+  });
+  if (list) out += '</ul>';
+  return out || '<p class="empty">No notes yet. Press Edit to write context, decisions, and anything you need to remember.</p>';
+}
+
+/* ---- board ---- */
+function cardHtml(id, showStatus) {
+  const m = state.missions[id];
+  const rank = m.status === 'done' ? '' : openIds().indexOf(id) + 1;
+  const bits = [];
+  if (showStatus) bits.push('<span class="chip">' + esc(sLabel(m.status)) + '</span>');
+  if (view === 'rank') bits.push(lLabel(m.length).toLowerCase());
+  if (m.people.length) bits.push(esc(m.people.join(' + ')));
+  if (m.status === 'blocked' && m.waiting) bits.push('waiting on ' + esc(m.waiting));
+  if (m.due && m.status !== 'done') bits.push(dueHtml(m.due));
+  if ((m.status === 'working' || m.status === 'partial') && workText(m)) bits.push(workText(m));
+  return '<div role="button" tabindex="0" class="card' + (id === flashId ? ' flash' : '') + '" draggable="true" data-id="' + id + '" style="--st:var(--st-' + m.status + ')">' +
+    '<span class="rank">' + rank + '</span><span class="title">' + esc(m.title) + '</span>' +
+    (bits.length ? '<span class="meta">' + bits.join(', ') + '</span>' : '') + '</div>';
+}
+function renderBoard() {
+  const open = openIds();
+  const nextIds = open.filter((id) => state.missions[id].status === 'start');
+  if (nextIds.length) {
+    const m = state.missions[nextIds[0]];
+    const then = nextIds.slice(1, 3).map((id) => '<button type="button" data-open="' + id + '">' + esc(state.missions[id].title) + '</button>').join(' and ');
+    $('next').innerHTML = '<small>Next mission you can start</small><h1><button type="button" data-open="' + nextIds[0] + '">' + esc(m.title) + '</button></h1>' +
+      '<p>' + lLabel(m.length) + (m.people.length ? ', for ' + esc(m.people.join(' + ')) : '') + (m.due ? ', ' + dueHtml(m.due) : '') + (then ? '. After that: ' + then : '') + '</p>';
+  } else {
+    $('next').innerHTML = '<small>Next mission you can start</small><h1>Nothing is free to start</h1><p>Every open mission is being worked on, parked or blocked.</p>';
+  }
+  document.querySelectorAll('.switch button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
+  let html = '';
+  if (view === 'status') {
+    const cols = STATUSES.filter((s) => s.key !== 'done');
+    html += '<div class="grid by-status"><div class="colhead"></div>';
+    cols.forEach((s) => { html += '<div class="colhead" style="--st:var(--st-' + s.key + ')"><span class="dot"></span>' + s.label + ' <span class="n">' + open.filter((id) => state.missions[id].status === s.key).length + '</span></div>'; });
+    LENGTHS.forEach((l) => {
+      html += '<div class="lane"><b>' + l.label + '</b><span>' + l.hint + '</span></div>';
+      cols.forEach((s) => {
+        const ids = open.filter((id) => state.missions[id].status === s.key && state.missions[id].length === l.key);
+        html += '<div class="cell" data-status="' + s.key + '" data-length="' + l.key + '">' + ids.map((id) => cardHtml(id, false)).join('') + '</div>';
+      });
+    });
+    html += '</div>';
+  } else if (view === 'length') {
+    html += '<div class="grid by-length">';
+    LENGTHS.forEach((l) => { html += '<div class="colhead">' + l.label + ' <span class="n">' + open.filter((id) => state.missions[id].length === l.key).length + '</span> <span class="hint">' + l.hint + '</span></div>'; });
+    LENGTHS.forEach((l) => { html += '<div class="cell" data-length="' + l.key + '">' + open.filter((id) => state.missions[id].length === l.key).map((id) => cardHtml(id, true)).join('') + '</div>'; });
+    html += '</div>';
+  } else {
+    html += '<div class="grid by-rank"><div class="colhead">Most important first <span class="hint">drag to reorder across every status and length</span></div><div class="cell">' + open.map((id) => cardHtml(id, true)).join('') + '</div></div>';
+  }
+  $('board').innerHTML = html;
+  const done = state.order.filter((id) => state.missions[id].status === 'done');
+  $('donebar').innerHTML = '<span>Drop a mission here when it is done' + (done.length ? ' (' + done.length + ' so far)' : '') + '</span>' + done.map((id) => cardHtml(id, false)).join('');
+  $('log').innerHTML = log.length ? log.slice().reverse().map((g) => g.map((line) => '<li>' + esc(line) + '</li>').join('')).join('') : '<li class="empty">Drag a card or edit a mission, and each change is listed here.</li>';
+}
+
+/* ---- mission page ---- */
+function renderPage() {
+  const id = pageId, m = state.missions[id], open = openIds();
+  const opt = (list, cur) => list.map((x) => '<option value="' + x.key + '"' + (x.key === cur ? ' selected' : '') + '>' + x.label + '</option>').join('');
+  const items = m.items.map((it, i) => {
+    const tg = it.target || '';
+    const href = /^https?:\/\//i.test(tg) ? tg : tg.startsWith('\\\\') ? 'file:' + tg.replace(/\\/g, '/') : tg ? 'file:///' + tg.replace(/\\/g, '/') : '';
+    const title = href ? '<a href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(it.title || tg) + '</a>' : esc(it.title);
+    const sub = [it.kind === 'mail' ? 'Mail' : 'Link', it.from ? 'from ' + esc(it.from) : '', it.date ? fmt(it.date) : ''].filter(Boolean).join(', ');
+    return '<div class="item"><div><div class="what">' + title + '</div><div class="sub">' + sub + '</div></div><button type="button" class="x" data-rm-item="' + i + '" aria-label="Remove">×</button>' +
+      (it.body ? '<details><summary>Show mail text</summary><pre>' + linkify(esc(it.body)) + '</pre></details>' : '') + '</div>';
+  }).join('');
+  const addForm = adding === 'mail'
+    ? '<div class="addform"><div class="row"><input class="field" id="it-title" placeholder="Subject"><input class="field" id="it-from" placeholder="From"><input class="field" id="it-date" type="date" aria-label="Date"></div><input class="field" id="it-target" placeholder="Path to the saved .msg file (optional)"><textarea class="field" id="it-body" placeholder="Paste the mail text here"></textarea><div><button type="button" class="btn" data-save-item>Save mail</button> <button type="button" class="linkbtn" data-cancel-item>Cancel</button></div></div>'
+    : adding === 'link'
+    ? '<div class="addform"><div class="row"><input class="field" id="it-title" placeholder="Name"><input class="field" id="it-target" placeholder="https://… or \\\\share\\folder\\file"></div><div><button type="button" class="btn" data-save-item>Save link</button> <button type="button" class="linkbtn" data-cancel-item>Cancel</button></div></div>'
+    : '';
+  const mine = log.flat().filter((l) => l.startsWith(id + ' ')).reverse();
+  $('pageview').innerHTML =
+    '<div class="page-top"><button type="button" class="btn" data-back>Back to board</button><span class="id">' + id + '</span></div>' +
+    '<input class="page-title" data-f="title" aria-label="Title" value="' + esc(m.title) + '">' +
+    '<div class="page"><div>' +
+      '<div class="sheet"><div class="bar"><h2>Notes and context</h2><button type="button" class="linkbtn" data-edit-notes>' + (editingNotes ? 'Save notes' : 'Edit') + '</button></div>' +
+        (editingNotes ? '<textarea class="notes-edit" id="notes-edit" aria-label="Notes">' + esc(m.notes) + '</textarea>' : '<div class="notes">' + rich(m.notes) + '</div>') + '</div>' +
+      '<div class="sheet"><div class="bar"><h2>Mails and links</h2><span><button type="button" class="linkbtn" data-add="mail">Add mail</button> &nbsp; <button type="button" class="linkbtn" data-add="link">Add link</button></span></div>' +
+        (items || '<div class="none">Nothing attached yet.</div>') + addForm + '</div>' +
+    '</div><div class="side">' +
+      '<label>Status<select class="field" data-f="status">' + opt(STATUSES, m.status) + '</select></label>' +
+      '<label>Length<select class="field" data-f="length">' + opt(LENGTHS, m.length) + '</select></label>' +
+      (m.status === 'done' ? '' : '<label>Importance<span class="rankrow"><input class="field" type="number" min="1" max="' + open.length + '" data-rankpos value="' + (open.indexOf(id) + 1) + '"> of ' + open.length + '</span></label>') +
+      '<label>Who does it<span class="people">' + (m.people.map((p, i) => '<span class="person">' + esc(p) + '<button type="button" class="x" data-rm-person="' + i + '" aria-label="Remove ' + esc(p) + '">×</button></span>').join('') || '<span class="none">nobody yet</span>') + '</span><input class="field" data-add-person placeholder="Add a person, press Enter"></label>' +
+      '<label>Waiting on<input class="field" data-f="waiting" value="' + esc(m.waiting) + '" placeholder="person or team"></label>' +
+      '<label>Deadline<input class="field" type="date" data-f="due" value="' + esc(m.due) + '"></label>' +
+      '<label>Partners<input class="field" data-f="partners" value="' + esc(m.partners) + '"></label>' +
+      '<h2>When it was worked on</h2>' +
+      (m.periods.map((p, i) => '<div class="period"><input class="field" type="date" data-p="' + i + '" data-k="from" value="' + esc(p.from) + '" aria-label="From"><span>to</span><input class="field" type="date" data-p="' + i + '" data-k="to" value="' + esc(p.to) + '" aria-label="To, empty while ongoing"><button type="button" class="x" data-rm-period="' + i + '" aria-label="Remove period">×</button></div>').join('') || '<div class="none">Not started yet.</div>') +
+      '<button type="button" class="linkbtn" data-add-period>Add a period</button>' +
+      '<h2>Changes to this mission</h2><ul class="mini">' + (mine.map((l) => '<li>' + esc(l) + '</li>').join('') || '<li>None yet.</li>') + '</ul>' +
+    '</div></div>';
+}
+function render() {
+  if (pageId && !state.missions[pageId]) pageId = null;
+  $('boardview').hidden = !!pageId;
+  $('pageview').hidden = !pageId;
+  if (pageId) renderPage(); else renderBoard();
+  flashId = null;
+  save();
+}
+
+/* ---- changes ---- */
+function change(fn) {
+  const before = JSON.stringify(state);
+  const lines = fn() || [];
+  if (JSON.stringify(state) === before) return null;
+  history.push(before);
+  log.push(lines.length ? lines : ['(change)']);
+  render();
+  return lines;
+}
+function setField(id, field, value, lines) {
+  const m = state.missions[id];
+  if (m[field] === value) return;
+  const show = (v) => field === 'status' ? sLabel(v) : field === 'length' ? lLabel(v) : (v || 'empty');
+  const name = { waiting: 'waiting on', due: 'deadline' }[field] || field;
+  lines.push(id + ' ' + name + ': ' + show(m[field]) + ' → ' + show(value));
+  m[field] = value;
+  if (field === 'status') {
+    const openP = m.periods.find((p) => !p.to);
+    if (value === 'working' && !openP) { m.periods.push({ from: today(), to: '' }); lines.push(id + ' work started ' + today()); }
+    if (value !== 'working' && openP) { openP.to = today(); lines.push(id + ' work ' + (value === 'done' ? 'ended ' : 'paused ') + today()); }
+  }
+}
+function moveRel(id, where, otherId, lines) {
+  if (id === otherId) return;
+  const o = state.order, was = o.join();
+  o.splice(o.indexOf(id), 1);
+  o.splice(o.indexOf(otherId) + (where === 'below' ? 1 : 0), 0, id);
+  if (o.join() !== was) lines.push(id + ' move ' + where + ' ' + otherId);
+}
+function dropInto(id, status, length, beforeId, lastId) {
+  flashId = id;
+  change(() => {
+    const lines = [];
+    if (status) setField(id, 'status', status, lines);
+    if (length) setField(id, 'length', length, lines);
+    if (beforeId) moveRel(id, 'above', beforeId, lines);
+    else if (lastId && state.order.indexOf(id) < state.order.indexOf(lastId)) moveRel(id, 'below', lastId, lines);
+    return lines;
+  });
+}
+
+/* ---- drag and drop ---- */
+function clearDropUi() {
+  document.querySelectorAll('.dropline').forEach((n) => n.remove());
+  document.querySelectorAll('.over').forEach((n) => n.classList.remove('over'));
+}
+document.addEventListener('dragstart', (e) => {
+  const card = e.target.closest && e.target.closest('.card');
+  if (!card) return;
+  drag = { id: card.dataset.id, beforeId: null, lastId: null };
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', drag.id);
+  setTimeout(() => card.classList.add('dragging'), 0);
+});
+document.addEventListener('dragover', (e) => {
+  if (!drag) return;
+  const zone = e.target.closest && e.target.closest('.cell, .donebar');
+  if (!zone) return;
+  e.preventDefault();
+  clearDropUi();
+  zone.classList.add('over');
+  drag.beforeId = drag.lastId = null;
+  if (zone.classList.contains('cell')) {
+    const cards = [...zone.querySelectorAll('.card')].filter((c) => c.dataset.id !== drag.id);
+    const target = cards.find((c) => { const r = c.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
+    const line = document.createElement('div');
+    line.className = 'dropline';
+    if (target) { zone.insertBefore(line, target); drag.beforeId = target.dataset.id; }
+    else { zone.appendChild(line); if (cards.length) drag.lastId = cards[cards.length - 1].dataset.id; }
+  }
+});
+document.addEventListener('drop', (e) => {
+  if (!drag) return;
+  const zone = e.target.closest && e.target.closest('.cell, .donebar');
+  if (!zone) return;
+  e.preventDefault();
+  const d = drag; drag = null;
+  clearDropUi();
+  if (zone.classList.contains('donebar')) dropInto(d.id, 'done', null, null, null);
+  else dropInto(d.id, zone.dataset.status || (state.missions[d.id].status === 'done' ? 'start' : null), zone.dataset.length || null, d.beforeId, d.lastId);
+});
+document.addEventListener('dragend', () => { drag = null; clearDropUi(); document.querySelectorAll('.dragging').forEach((n) => n.classList.remove('dragging')); });
+
+/* ---- clicks and keys ---- */
+function openPage(id) { pageId = id; editingNotes = false; adding = null; render(); window.scrollTo(0, 0); }
+function saveNotesIfEditing() {
+  const ta = $('notes-edit');
+  if (!ta) return;
+  const id = pageId, v = ta.value;
+  editingNotes = false;
+  if (!change(() => { const l = []; if (state.missions[id].notes !== v) { state.missions[id].notes = v; l.push(id + ' notes updated'); } return l; })) render();
+}
+document.addEventListener('click', (e) => {
+  const t = e.target;
+  const sw = t.closest('.switch button');
+  if (sw) { view = sw.dataset.view; render(); return; }
+  const opener = t.closest('[data-open], .card');
+  if (opener) { openPage(opener.dataset.open || opener.dataset.id); return; }
+  if (!pageId) return;
+  const id = pageId, m = state.missions[id];
+  if (t.closest('[data-back]')) { saveNotesIfEditing(); pageId = null; flashId = id; render(); return; }
+  if (t.closest('[data-edit-notes]')) { if (editingNotes) saveNotesIfEditing(); else { editingNotes = true; render(); $('notes-edit').focus(); } return; }
+  const add = t.closest('[data-add]');
+  if (add) { adding = add.dataset.add; render(); $('it-title').focus(); return; }
+  if (t.closest('[data-cancel-item]')) { adding = null; render(); return; }
+  if (t.closest('[data-save-item]')) {
+    const val = (x) => ($(x) ? $(x).value.trim() : '');
+    const it = { kind: adding, title: val('it-title'), from: val('it-from'), date: val('it-date'), target: val('it-target'), body: val('it-body') };
+    if (!it.title && !it.target) { $('it-title').focus(); return; }
+    adding = null;
+    change(() => { m.items.push(it); return [id + ' ' + it.kind + ' added: ' + (it.title || it.target)]; });
+    return;
+  }
+  let b;
+  if ((b = t.closest('[data-rm-item]'))) { const i = +b.dataset.rmItem; change(() => { const it = m.items.splice(i, 1)[0]; return [id + ' ' + it.kind + ' removed: ' + (it.title || it.target)]; }); return; }
+  if ((b = t.closest('[data-rm-person]'))) { const i = +b.dataset.rmPerson; change(() => [id + ' who-: ' + m.people.splice(i, 1)[0]]); return; }
+  if ((b = t.closest('[data-rm-period]'))) { const i = +b.dataset.rmPeriod; change(() => { m.periods.splice(i, 1); return [id + ' work period removed']; }); return; }
+  if (t.closest('[data-add-period]')) { change(() => { m.periods.push({ from: today(), to: '' }); return [id + ' work period added from ' + today()]; }); }
+});
+function addPerson(id, name, lines) {
+  const m = state.missions[id];
+  name.split(/,|\band\b|\+/).map((s) => s.trim()).filter(Boolean).forEach((n) => { if (!m.people.includes(n)) { m.people.push(n); lines.push(id + ' who+: ' + n); } });
+}
+$('pageview').addEventListener('change', (e) => {
+  const t = e.target, id = pageId, m = state.missions[id];
+  if (t.dataset.f) { const f = t.dataset.f, v = t.value; change(() => { const l = []; setField(id, f, v, l); return l; }); return; }
+  if (t.dataset.p !== undefined) { const i = +t.dataset.p, k = t.dataset.k, v = t.value; change(() => { m.periods[i][k] = v; return [id + ' work period: ' + (m.periods[i].from || '?') + ' to ' + (m.periods[i].to || 'ongoing')]; }); return; }
+  if (t.dataset.rankpos !== undefined) {
+    const open = openIds(), pos = Math.max(1, Math.min(open.length, parseInt(t.value, 10) || 1)), cur = open.indexOf(id) + 1;
+    if (pos === cur) { render(); return; }
+    change(() => { const l = []; moveRel(id, pos < cur ? 'above' : 'below', open[pos - 1], l); return l; });
+  }
+});
+document.addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (e.key === 'Escape' && pageId && !editingNotes && !adding) { pageId = null; render(); return; }
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  if (t.classList && t.classList.contains('card')) { e.preventDefault(); openPage(t.dataset.id); return; }
+  if (e.key === 'Enter' && t.dataset && t.dataset.addPerson !== undefined && t.value.trim()) { const id = pageId, v = t.value; change(() => { const l = []; addPerson(id, v, l); return l; }); const again = document.querySelector('[data-add-person]'); if (again) again.focus(); return; }
+  if (e.key === 'Enter' && t.id === 'cmdtext') { e.preventDefault(); applyText(); }
+});
+
+/* ---- change by text ---- */
+function applyText() {
+  const input = $('cmdtext'), raw = input.value.trim().replace(/[.,;]+$/, '');
+  const say = (text, ok) => { $('msg').textContent = text; $('msg').className = 'msg' + (ok ? ' ok' : ''); };
+  if (!raw) return say('Type a change first, for example: M-13 above M-09');
+  const refs = [...raw.matchAll(/\bM[-\s]?(\d{1,3})\b/gi)].map((x) => 'M-' + x[1].padStart(2, '0'));
+  if (!refs.length) return say('Name the mission by its number, for example: M-13 above M-09');
+  const missing = refs.find((r) => !state.missions[r]);
+  if (missing) return say('There is no mission ' + missing + '.');
+  const id = refs[0], other = refs[1], low = raw.toLowerCase(), open = openIds();
+  const tail = (re) => { const m = raw.match(re); return m ? m[1].trim() : ''; };
+  let fn = null, m;
+  if ((m = tail(/\bnotes?\+?\s*:\s*(.+)$/i))) fn = () => { const mm = state.missions[id]; mm.notes = (mm.notes ? mm.notes + '\n' : '') + m; return [id + ' note+: ' + m]; };
+  else if ((m = tail(/\b(?:who\+?\s*:|add(?: person)?)\s*(.+)$/i))) fn = () => { const l = []; addPerson(id, m, l); return l; };
+  else if ((m = tail(/\b(?:deadline|due)\s*:?\s*(\d{4}-\d{2}-\d{2})\b/i))) fn = () => { const l = []; setField(id, 'due', m, l); return l; };
+  else if (other && /\b(above|before|over)\b/.test(low)) fn = () => { const l = []; moveRel(id, 'above', other, l); return l; };
+  else if (other && /\b(below|after|under)\b/.test(low)) fn = () => { const l = []; moveRel(id, 'below', other, l); return l; };
+  else if (/\b(top|first|most important)\b/.test(low)) fn = () => { const l = []; moveRel(id, 'above', open[0], l); return l; };
+  else if (/\b(bottom|last|least important)\b/.test(low)) fn = () => { const l = []; moveRel(id, 'below', open[open.length - 1], l); return l; };
+  else {
+    const st = STATUSES.find((s) => s.words.some((w) => low.includes(w)));
+    const len = LENGTHS.find((l) => new RegExp('\\b' + l.key + '\\b').test(low));
+    if (st) fn = () => { const l = []; setField(id, 'status', st.key, l); return l; };
+    else if (len) fn = () => { const l = []; setField(id, 'length', len.key, l); return l; };
+  }
+  if (!fn) return say('Not understood. Try: M-13 above M-09, M-08 can start, M-10 to top, M-06 note: your text, M-11 add Noa, M-06 due 2026-12-20');
+  flashId = id;
+  const lines = change(fn);
+  if (!lines) { flashId = null; return say('Nothing to change, ' + id + ' is already like that.'); }
+  input.value = '';
+  say('Applied: ' + lines.join('; '), true);
+}
+$('cmdgo').addEventListener('click', applyText);
+$('undo').addEventListener('click', () => { if (!history.length) return; state = JSON.parse(history.pop()); log.pop(); render(); });
+$('reset').addEventListener('click', () => { state = JSON.parse(JSON.stringify(SAMPLE)); log = []; history = []; pageId = null; render(); });
+
+/* ---- theme ---- */
+const THEMES = ['auto', 'light', 'dark'];
+let theme = 'auto';
+try { theme = localStorage.getItem(KEY + '-theme') || 'auto'; } catch (e) {}
+function applyTheme() {
+  if (theme === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = theme;
+  $('theme').textContent = 'Theme: ' + theme;
+}
+$('theme').addEventListener('click', () => { theme = THEMES[(THEMES.indexOf(theme) + 1) % 3]; try { localStorage.setItem(KEY + '-theme', theme); } catch (e) {} applyTheme(); });
+
+load();
+applyTheme();
+render();
+</script>
+</body>
+</html>

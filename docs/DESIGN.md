@@ -1,0 +1,196 @@
+---
+doc: design
+status: current
+date: 2026-11-25
+purpose: the contract for the mission board — data format, changes, server, command line, board
+---
+
+# Mission board — design
+
+## What it is
+
+A private mission board for one team lead. Missions live as plain files in a data folder. A local web server shows them as a board and writes drags and edits back to the files. A command line makes the same changes for an AI agent working on the machine.
+
+The look and behaviour of the board are defined by [prototype/board.html](../prototype/board.html). The real board keeps them and replaces the browser storage with the server.
+
+## Constraints
+
+- Node.js 18+, ES modules, no npm packages, no network access at run time.
+- Runs on Windows (the target) and Linux (development). Use `node:path` for every path; never build paths with string joins.
+- Real data never enters the repository. `sample-data/` holds invented missions.
+- A few dozen open missions, a few hundred over time. Simplicity beats speed.
+
+## Data folder
+
+Chosen with `--data <dir>` or the `MISSIONS_DATA` environment variable; default `./data`.
+
+```
+order.txt                    importance order: one mission id per line, most important first
+changes.jsonl                change log, one JSON object per line, append-only
+missions/
+  M-003/
+    mission.md               fields and notes
+    mails/
+      2026-11-09-questionnaire.md     one mail: header + text
+      2026-11-09-questionnaire.msg    the original file, when there is one
+```
+
+### Mission ids
+
+`M-` followed by at least three digits (`M-003`). The folder name is the id. A new mission gets the highest existing number plus one; numbers are never reused. Anywhere an id is read from a person or an agent, `M-3`, `m3`, `M 3` and `M-003` all mean `M-003`.
+
+### mission.md
+
+```
+---
+title: Answer the audit questionnaire
+status: blocked
+length: medium
+people: me, Dana
+waiting: Dana in Legal
+due: 2026-12-15
+partners: Legal, Finance
+periods: 2026-11-10..2026-11-18, 2026-11-25..
+created: 2026-11-09
+link: Last year's submission | https://intranet.example/audit/2025
+link: Mission folder | \\share\missions\M-003
+---
+# Background
+Free notes in Markdown, as long as needed.
+```
+
+- The header is `key: value` lines between two `---` lines. Values are single-line. This is deliberately simpler than YAML; do not use a YAML parser.
+- `status`: `start` (can start), `working` (being worked on), `partial` (partly done), `blocked` (blocked on someone), `done`.
+- `length`: `short` (up to 2 weeks), `medium` (up to a month), `long` (over a month).
+- `people`: comma-separated names; empty when nobody is assigned.
+- `periods`: comma-separated `from..to` date ranges when the mission was worked on; an open range `from..` means work is going on now.
+- `link` may repeat: `name | target`. The target is a URL or a file path.
+- Dates are `YYYY-MM-DD`.
+- Keys the program does not know are kept, in place, when the file is rewritten. Line endings (LF or CRLF) are kept as found.
+- Everything after the second `---` is the notes, kept byte for byte unless a change edits the notes.
+- A missing key reads as empty. A missing `status` reads as `start`, a missing `length` as `short`.
+
+### Mail files
+
+`mails/<date>-<slug>.md`, same header style: `subject`, `from`, `date`, `file` (name of the original beside it, optional), then the mail text.
+
+### order.txt
+
+Open missions only, most important first. Reading is forgiving: an open mission missing from the file counts as last; an id with no folder or a done mission is skipped. Writing always produces a clean file. Marking a mission done removes it from the order; reopening one puts it last.
+
+### changes.jsonl
+
+One entry per applied change group:
+
+```json
+{"time":"2026-11-25T14:02:11.120Z","by":"board","lines":["M-013 status: Can start → Blocked on someone","M-013 move above M-008"],"files":{"order.txt":{"before":"…","after":"…"},"missions/M-013/mission.md":{"before":"…","after":"…"}}}
+```
+
+`files` holds the full text of each touched file before and after (`null` when the file did not exist or was removed). It is what makes undo possible. `by` is `board`, `cli`, or the name an agent passes. An undo appends its own entry (`"undo": <time of the undone entry>`) and never deletes lines.
+
+## Changes
+
+Every modification goes through one function that takes a list of changes, checks all of them, applies them to memory, writes the touched files atomically (temp file in the same folder, then rename), and appends one log entry. If any change in the list is invalid, nothing is written.
+
+### Change objects
+
+| Change | Fields | Effect |
+|---|---|---|
+| `set` | `id`, `field`, `value`, optional `expect` | Set `title`, `status`, `length`, `waiting`, `due` or `partners`. With `expect`, refuse unless the current value equals it. |
+| `move` | `id`, `where` (`above`, `below`), `other` | Place the mission directly above or below another in the importance order. |
+| `rank` | `id`, `to` (`top`, `bottom`, or a 1-based position) | Place the mission at that position among open missions. |
+| `person` | `id`, `add` or `remove` (a name) | Add or remove one person. |
+| `note` | `id`, `text` | Append text to the notes on a new line. |
+| `notes` | `id`, `text` | Replace the whole notes. For the board's editor only. |
+| `period` | `id`, `add` `{from,to}` or `set` `{index,from,to}` or `remove` `index` | Edit the work periods. |
+| `link` | `id`, `add` `{name,target}` or `remove` `index` | Edit links. |
+| `mail` | `id`, `add` `{subject,from,date,body,file?}` or `remove` (file name) | Add or remove a mail file. |
+| `new` | `title`, optional other fields | Create a mission, last in importance, status `start` unless given. |
+
+Rules that follow a status change:
+
+- Entering `working` opens a period starting today, unless one is open.
+- Leaving `working` closes the open period today.
+- Entering `done` removes the mission from the order; leaving `done` appends it.
+
+Validation: the id exists, the field and value are allowed, dates are real dates, `move` targets an open mission other than itself. Errors are sentences a person can act on ("There is no mission M-099.").
+
+### Change lines (text)
+
+The text form a person types in the board and an agent passes to the command line. One change per line; the first mission id in the line is the subject.
+
+```
+M-013 above M-009            M-013 below M-009          M-013 move above M-009
+M-010 to top                 M-010 to bottom            M-010 rank 3
+M-008 can start              M-008 status: blocked      M-008 done
+M-008 status: blocked -> can start        (refused unless it is blocked now)
+M-006 length: long           M-006 medium
+M-006 due 2026-12-20         M-006 due: none
+M-006 waiting on: Dana in Legal
+M-006 title: Plan capacity for Q1
+M-006 partners: Product, Finance
+M-006 note: talk to Dana first
+M-011 add Noa                M-011 add Noa and Amir     M-011 remove Noa
+M-006 link: Budget sheet | \\share\budget.xlsx
+new: Clean the wiki          new long: Rewrite the importer
+```
+
+Parsing is forgiving about case, id spelling, and a trailing comma or full stop. Status words accepted: can start / ready / not started / unblocked; working / being worked on / in progress / started; partly done / partial / parked / paused; blocked / waiting; done / finished / closed. A line that cannot be understood returns an error with examples and changes nothing.
+
+Each applied change is described by one line in the log's `lines`, in the canonical form shown in the JSON example above (`M-013 status: Can start → Blocked on someone`, `M-013 move above M-008`, `M-011 who+: Noa`, `M-006 note+: …`, `M-005 work started 2026-11-25`).
+
+## Library (`app/lib/`)
+
+- `store.mjs` — `readState(dataDir)`, `applyChanges(dataDir, changes, {by})`, `undoLast(dataDir, {by})`, `readLog(dataDir, limit)`, `checkData(dataDir)`. Reads the folder fresh on every call; holds nothing in memory between calls.
+- `changes.mjs` — `parseChangeLine(text, state)` returning change objects or an error; pure functions that apply changes to a state and describe them. No file access.
+- `format.mjs` — parse and serialise `mission.md`, mail files and `order.txt`.
+
+`readState` returns `{ missions: [{id, title, status, length, people[], waiting, due, partners, periods[{from,to}], links[{name,target}], created, notes, mails[{name, subject, from, date, file, body}]}], order: [ids of open missions, cleaned] }`.
+
+`undoLast` restores the `before` text of the newest entry that is not an undo and has not been undone, and refuses if any of those files no longer matches its `after` text ("M-013 was changed since; undo it by hand").
+
+## Command line (`app/missions.mjs`)
+
+```
+node app/missions.mjs [--data <dir>] list [--status <s>] [--length <l>]
+node app/missions.mjs [--data <dir>] show <id>
+node app/missions.mjs [--data <dir>] apply "<change line>" ["<change line>" …] [--by <name>]
+node app/missions.mjs [--data <dir>] undo
+node app/missions.mjs [--data <dir>] log [-n <count>]
+node app/missions.mjs [--data <dir>] check
+```
+
+`list` prints one line per open mission in importance order: position, id, status, length, people, due, title. `apply` prints the log lines it produced and, after a move, the three missions on each side of the moved one. All lines of one `apply` call are one change group. Exit code 0 on success, 1 on a refused change with the reason on stderr.
+
+## Server (`app/server.mjs`)
+
+`node app/server.mjs [--data <dir>] [--port 4173]`. Listens on 127.0.0.1 only. Rejects requests whose `Host` is not `localhost` or `127.0.0.1` (with the port), and rejects POSTs whose `Origin` header is present and not the server's own.
+
+| Route | Does |
+|---|---|
+| `GET /` and static files | Serves `app/public/`. |
+| `GET /api/state` | `{ missions, order, log }`, where `log` is the newest 50 entries without their `files`. |
+| `POST /api/apply` | Body `{changes:[…]}` or `{text:"…"}`; `by` is `board`. Returns `{ok:true, lines, state}` or `{ok:false, error}` with status 400. |
+| `POST /api/undo` | Undoes the last change. Same response shape. |
+| `GET /api/events` | Server-sent events; sends `changed` when anything under the data folder changes on disk, so edits made by an agent show up without a reload. |
+| `GET /files/<id>/mails/<name>` | Serves an original mail file. |
+
+Ids and file names from requests are validated against the pattern and resolved inside the data folder; anything else is a 400.
+
+## Board (`app/public/`)
+
+The prototype, ported:
+
+- State comes from `GET /api/state`; every drag or edit sends changes to `POST /api/apply` and re-renders from the returned state. A refused change shows its error and leaves the board unchanged.
+- Three layouts (by status, by length, by importance), the done bar, the mission page with notes, mails and links, people, periods and the importance box, dark mode, "change by text", "what changed" with undo.
+- New in the real board: a "New mission" button, and live refresh from `/api/events`.
+- The theme choice and the chosen layout stay in the browser's local storage; nothing else does.
+- No external resources: no CDN, no web fonts.
+
+## Testing
+
+`node --test app/test/` runs everything. Tests copy `sample-data/` to a temporary folder and never write into the repository. The board is checked by a script that starts the server on a temporary copy, drives the page in headless Chrome with scripted events, and prints PASS or FAIL per check.
+
+## Later
+
+Dragging a mail from Outlook into the board, daily backups of the data folder, a start script and carry-in instructions for Windows, a guide file for the agent on the work machine, import of the existing OneNote page.
