@@ -1,0 +1,319 @@
+// The file store: reads the data folder fresh on every call, writes through one change function,
+// keeps the change log and undoes from it. Holds nothing in memory between calls.
+
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import * as F from './format.mjs';
+import * as C from './changes.mjs';
+
+const LOG = 'changes.jsonl';
+const ORDER = 'order.txt';
+const MISSIONS = 'missions';
+const REL_OK = /^(order\.txt|missions\/M-\d{3,}\/mission\.md|missions\/M-\d{3,}\/mails\/[^/\\]+\.md)$/;
+
+// --data flag, then MISSIONS_DATA, then ./data.
+export function resolveDataDir(flag, env = process.env) {
+  return path.resolve(flag || env.MISSIONS_DATA || 'data');
+}
+
+const toAbs = (dataDir, rel) => path.join(dataDir, ...rel.split('/'));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function todayFrom(opts) {
+  if (opts.today) return opts.today;
+  if (opts.now) return F.localDate(typeof opts.now === 'function' ? opts.now() : opts.now);
+  if (process.env.MISSIONS_TODAY) return process.env.MISSIONS_TODAY;
+  return F.localDate(new Date());
+}
+function timeFrom(opts) {
+  const d = opts.now ? (typeof opts.now === 'function' ? opts.now() : opts.now) : new Date();
+  return new Date(d).toISOString();
+}
+
+// ---- reading ----
+
+async function readRaw(p) {
+  try { return await fs.readFile(p); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR' || e.code === 'EISDIR') return null; throw e; }
+}
+async function readText(p) {
+  const buf = await readRaw(p);
+  return buf == null ? null : buf.toString('utf8');
+}
+async function readDir(p) {
+  try { return await fs.readdir(p, { withFileTypes: true }); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return []; throw e; }
+}
+
+async function ensureDataDir(dataDir) {
+  let st = null;
+  try { st = await fs.stat(dataDir); } catch { /* reported below */ }
+  if (!st || !st.isDirectory()) throw new Error(`There is no data folder at ${dataDir}.`);
+}
+
+function parseLog(text) {
+  const entries = [];
+  if (!text) return entries;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try { const e = JSON.parse(line); if (e && typeof e === 'object') entries.push(e); } catch { /* checkData reports it */ }
+  }
+  return entries;
+}
+
+async function loadSnapshot(dataDir) {
+  await ensureDataDir(dataDir);
+  const files = {};
+  const badEncoding = [];
+  const take = async (rel) => {
+    const buf = await readRaw(toAbs(dataDir, rel));
+    if (buf == null) return;
+    const text = buf.toString('utf8');
+    if (!Buffer.from(text, 'utf8').equals(buf)) badEncoding.push(rel);
+    files[rel] = text;
+  };
+  await take(ORDER);
+  const folders = [];
+  for (const ent of await readDir(path.join(dataDir, MISSIONS))) {
+    if (!ent.isDirectory() || !F.ID_PATTERN.test(ent.name) || F.normalizeId(ent.name) !== ent.name) continue;
+    folders.push(ent.name);
+    await take(C.missionRel(ent.name));
+    for (const me of await readDir(path.join(dataDir, MISSIONS, ent.name, 'mails'))) {
+      if (me.isFile() && /\.md$/i.test(me.name) && !me.name.startsWith('.')) await take(C.mailsPrefix(ent.name) + me.name);
+    }
+  }
+  const logText = await readText(path.join(dataDir, LOG));
+  const log = parseLog(logText);
+  let maxNumber = 0;
+  for (const id of folders) maxNumber = Math.max(maxNumber, F.idNumber(id));
+  for (const e of log) {
+    for (const rel of Object.keys(e.files || {})) {
+      const m = /^missions\/M-(\d{3,})\//.exec(rel);
+      if (m) maxNumber = Math.max(maxNumber, parseInt(m[1], 10));
+    }
+  }
+  return { files, folders, maxNumber, badEncoding, log, logText };
+}
+
+export async function readState(dataDir) {
+  return C.buildState(await loadSnapshot(dataDir));
+}
+
+// Newest first. Without a limit, every entry.
+export async function readLog(dataDir, limit) {
+  await ensureDataDir(dataDir);
+  const entries = parseLog(await readText(path.join(dataDir, LOG))).reverse();
+  return limit == null ? entries : entries.slice(0, Math.max(0, limit));
+}
+
+// ---- writing ----
+
+async function renameRetry(from, to) {
+  for (let i = 0; ; i++) {
+    try { return await fs.rename(from, to); } catch (e) {
+      // Windows: a reader or a virus scanner can hold the target for a moment.
+      if (i >= 8 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e;
+      await sleep(25 * (i + 1));
+    }
+  }
+}
+
+async function writeAtomic(file, text) {
+  const dir = path.dirname(file);
+  await fs.mkdir(dir, { recursive: true });
+  const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
+  try {
+    const fh = await fs.open(tmp, 'wx');
+    try { await fh.writeFile(text, 'utf8'); await fh.sync(); } finally { await fh.close(); }
+    await renameRetry(tmp, file);
+  } catch (e) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw e;
+  }
+}
+
+async function removeFile(dataDir, rel) {
+  await fs.rm(toAbs(dataDir, rel), { force: true });
+  const m = /^missions\/(M-\d{3,})\/mission\.md$/.exec(rel);
+  if (m) {
+    // The mission itself is gone: drop its folders when nothing else is in them.
+    for (const dir of [path.join(dataDir, MISSIONS, m[1], 'mails'), path.join(dataDir, MISSIONS, m[1])]) {
+      await fs.rmdir(dir).catch(() => {});
+    }
+  }
+}
+
+// Write every file of a change; on a failure put back the ones already written.
+async function commit(dataDir, writes) {
+  const done = [];
+  const put = (rel, text) => (text == null ? removeFile(dataDir, rel) : writeAtomic(toAbs(dataDir, rel), text));
+  const rels = Object.keys(writes).sort((a, b) => (writes[a].after == null) - (writes[b].after == null));
+  for (const rel of rels) {
+    try {
+      await put(rel, writes[rel].after);
+    } catch (e) {
+      for (const back of done.reverse()) await put(back, writes[back].before).catch(() => {});
+      throw new Error(`Could not write ${rel}: ${e.message}. Nothing was changed.`);
+    }
+    done.push(rel);
+  }
+}
+
+async function appendLog(dataDir, snapshot, entry, opts) {
+  let time = timeFrom(opts);
+  const last = snapshot.log[snapshot.log.length - 1];
+  if (last && typeof last.time === 'string' && time <= last.time) time = new Date(Date.parse(last.time) + 1).toISOString();
+  const full = { time, ...entry };
+  const prefix = snapshot.logText && !snapshot.logText.endsWith('\n') ? '\n' : '';
+  await fs.appendFile(path.join(dataDir, LOG), prefix + JSON.stringify(full) + '\n', 'utf8');
+  return full;
+}
+
+// One change at a time per data folder, across processes (board server and command line).
+// The lock lives in the temp folder so the data folder is not touched by it.
+async function withLock(dataDir, fn) {
+  let key = path.resolve(dataDir);
+  if (process.platform === 'win32') key = key.toLowerCase();
+  const lock = path.join(os.tmpdir(), `mission-board-${crypto.createHash('sha1').update(key).digest('hex').slice(0, 16)}.lock`);
+  const start = Date.now();
+  for (;;) {
+    try {
+      const fh = await fs.open(lock, 'wx');
+      await fh.writeFile(String(process.pid));
+      await fh.close();
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try {
+        const st = await fs.stat(lock);
+        if (Date.now() - st.mtimeMs > 15000) { await fs.rm(lock, { force: true }); continue; }
+      } catch { continue; }
+      if (Date.now() - start > 5000) throw new Error('Another change to this data folder is still running; try again in a moment.');
+      await sleep(20);
+    }
+  }
+  try { return await fn(); } finally { await fs.rm(lock, { force: true }).catch(() => {}); }
+}
+
+async function guarded(fn) {
+  try { return await fn(); } catch (e) { return { ok: false, error: e.message }; }
+}
+
+// Apply one group of changes. All are checked before anything is written.
+// opts: { by, today: 'YYYY-MM-DD', now: Date | () => Date }
+// Returns { ok: true, lines, state, created, time } or { ok: false, error }.
+export async function applyChanges(dataDir, changes, opts = {}) {
+  return guarded(() => withLock(dataDir, async () => {
+    const snapshot = await loadSnapshot(dataDir);
+    const r = C.applyToSnapshot(snapshot, changes, { today: todayFrom(opts) });
+    if (!r.ok) return r;
+    const state = C.buildState(r.snapshot);
+    if (!Object.keys(r.writes).length) return { ok: true, lines: [], state, created: [] };
+    await commit(dataDir, r.writes);
+    let entry;
+    try {
+      entry = await appendLog(dataDir, snapshot, { by: opts.by || 'cli', lines: r.lines, files: r.writes }, opts);
+    } catch (e) {
+      for (const [rel, w] of Object.entries(r.writes)) {
+        await (w.before == null ? removeFile(dataDir, rel) : writeAtomic(toAbs(dataDir, rel), w.before)).catch(() => {});
+      }
+      throw new Error(`Could not add to ${LOG}: ${e.message}. Nothing was changed.`);
+    }
+    return { ok: true, lines: r.lines, state, created: r.created, time: entry.time };
+  }));
+}
+
+const fileLabel = (rel) => { const m = /^missions\/(M-\d{3,})\//.exec(rel); return m ? m[1] : rel; };
+
+// Undo the newest change that is not an undo and has not been undone.
+// Returns { ok: true, lines, state, time } or { ok: false, error }.
+export async function undoLast(dataDir, opts = {}) {
+  return guarded(() => withLock(dataDir, async () => {
+    const snapshot = await loadSnapshot(dataDir);
+    const undone = new Set(snapshot.log.filter((e) => e.undo).map((e) => e.undo));
+    const target = [...snapshot.log].reverse().find((e) => !e.undo && !undone.has(e.time));
+    if (!target) return { ok: false, error: 'There is nothing to undo.' };
+    const files = target.files && typeof target.files === 'object' ? target.files : {};
+    const writes = {};
+    for (const [rel, f] of Object.entries(files)) {
+      if (!REL_OK.test(rel) || !f || typeof f !== 'object') return { ok: false, error: `The last change names a file "${rel}" that undo will not touch; undo it by hand.` };
+      const now = await readText(toAbs(dataDir, rel));
+      const after = f.after == null ? null : f.after;
+      if (now !== after) return { ok: false, error: `${fileLabel(rel)} was changed since; undo it by hand.` };
+      writes[rel] = { before: after, after: f.before == null ? null : f.before };
+    }
+    await commit(dataDir, writes);
+    const lines = (target.lines || []).map((l) => 'undo: ' + l);
+    const entry = await appendLog(dataDir, snapshot, { by: opts.by || 'cli', undo: target.time, lines, files: writes }, opts);
+    return { ok: true, lines, state: await readState(dataDir), time: entry.time };
+  }));
+}
+
+// ---- checking ----
+
+// Report problems without throwing. Returns { ok, problems: [sentences] }.
+export async function checkData(dataDir) {
+  const problems = [];
+  const say = (where, what) => problems.push(`${where}: ${what}`);
+  try {
+    let st = null;
+    try { st = await fs.stat(dataDir); } catch { /* below */ }
+    if (!st || !st.isDirectory()) return { ok: false, problems: [`There is no data folder at ${dataDir}.`] };
+
+    const statusOf = new Map();
+    for (const ent of await readDir(path.join(dataDir, MISSIONS))) {
+      if (ent.name.startsWith('.')) continue;
+      const where = `missions/${ent.name}`;
+      if (!ent.isDirectory()) { say(where, 'is a file; only mission folders belong in missions/.'); continue; }
+      if (!F.ID_PATTERN.test(ent.name) || F.normalizeId(ent.name) !== ent.name) { say(where, 'is not a mission id like M-003; the folder is ignored.'); continue; }
+      const rel = C.missionRel(ent.name);
+      const buf = await readRaw(toAbs(dataDir, rel));
+      if (buf == null) { say(where, 'mission.md is missing; the mission is ignored.'); continue; }
+      const text = buf.toString('utf8');
+      if (!Buffer.from(text, 'utf8').equals(buf)) say(rel, 'is not saved as UTF-8.');
+      const doc = F.parseDoc(text);
+      for (const p of F.missionProblems(doc)) say(rel, p);
+      statusOf.set(ent.name, F.missionStatus(doc));
+      for (const me of await readDir(path.join(dataDir, MISSIONS, ent.name, 'mails'))) {
+        if (!me.isFile() || !/\.md$/i.test(me.name) || me.name.startsWith('.')) continue;
+        const mrel = C.mailsPrefix(ent.name) + me.name;
+        const mtext = await readText(toAbs(dataDir, mrel));
+        const mail = F.parseMail(me.name, mtext);
+        if (!F.parseDoc(mtext).closed) say(mrel, 'has no --- header.');
+        if (!mail.subject) say(mrel, 'has no subject.');
+        if (mail.date && !F.isDate(mail.date)) say(mrel, `date "${mail.date}" is not a real date (YYYY-MM-DD).`);
+        if (mail.file && (await readRaw(path.join(dataDir, MISSIONS, ent.name, 'mails', mail.file))) == null) say(mrel, `names the original file "${mail.file}", which is not there.`);
+      }
+    }
+
+    const orderText = await readText(path.join(dataDir, ORDER));
+    if (orderText != null) {
+      const seen = new Set();
+      orderText.split(/\r?\n/).forEach((line, i) => {
+        const t = line.trim();
+        if (!t) return;
+        const id = F.parseOrder(t)[0];
+        const where = `order.txt line ${i + 1}`;
+        if (!id) say(where, `"${t}" is not a mission id.`);
+        else if (seen.has(id)) say(where, `${id} is listed twice; the first one counts.`);
+        else if (!statusOf.has(id)) say(where, `there is no mission ${id}; the line is skipped.`);
+        else if (statusOf.get(id) === 'done') say(where, `${id} is done and does not belong in the order.`);
+        if (id) seen.add(id);
+      });
+      for (const [id, s] of [...statusOf].sort((a, b) => F.compareIds(a[0], b[0]))) {
+        if (s !== 'done' && !seen.has(id)) say('order.txt', `${id} is open but not listed; it counts as last.`);
+      }
+    }
+
+    const logText = await readText(path.join(dataDir, LOG));
+    if (logText) {
+      logText.split(/\r?\n/).forEach((line, i) => {
+        if (!line.trim()) return;
+        try { JSON.parse(line); } catch { say(`${LOG} line ${i + 1}`, 'is not valid JSON.'); }
+      });
+    }
+  } catch (e) {
+    problems.push(`The check stopped early: ${e.message}`);
+  }
+  return { ok: problems.length === 0, problems };
+}

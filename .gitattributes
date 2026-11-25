@@ -1,0 +1,2 @@
+# Keep the sample's bytes exactly as committed (LF), also on Windows checkouts with autocrlf.
+sample-data/** -text

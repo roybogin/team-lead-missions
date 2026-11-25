@@ -8,15 +8,11 @@ purpose: actionable task backlog — grep '^## ' for the index
 
 Order is priority: the top unblocked task is next. Done tasks live in TODO-ARCHIVE.md. The contract for all of them is [DESIGN.md](DESIGN.md).
 
-## Build the file store and the change engine
-`app/lib/format.mjs`, `changes.mjs`, `store.mjs`, plus `sample-data/` converted from the 15 invented missions in `prototype/board.html`. Everything else builds on this, and it is where data could be lost.
-Done when: `node --test app/test/` passes, covering every change type, every change-line example in DESIGN.md, refusal of invalid changes without writing, round-trip of unknown header keys and CRLF files, and undo.
-
-## Build the command line (blocked: file store)
+## Build the command line
 `app/missions.mjs` as specified in DESIGN.md. This is how the agent on the work machine changes missions.
 Done when: tests run every sub-command against a temporary copy of the sample and check output, exit codes and the files on disk.
 
-## Build the local server (blocked: file store)
+## Build the local server
 `app/server.mjs` as specified in DESIGN.md: state, apply, undo, events, static files, mail files, host and origin checks.
 Done when: tests start the server on a temporary copy and exercise every route, including a refused change, a path-traversal attempt, a wrong Host header, and an event arriving after a file is edited on disk.
 

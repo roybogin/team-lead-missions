@@ -147,6 +147,21 @@ Each applied change is described by one line in the log's `lines`, in the canoni
 
 `readState` returns `{ missions: [{id, title, status, length, people[], waiting, due, partners, periods[{from,to}], links[{name,target}], created, notes, mails[{name, subject, from, date, file, body}]}], order: [ids of open missions, cleaned] }`.
 
+Settled while building it:
+
+- A change object names its kind in `type` (`{type:'set', id, field, value}`).
+- `parseChangeLine(text, state)` returns `{ok:true, changes}` or `{ok:false, error}`; `parseChangeText` does the same for several lines.
+- `applyChanges` and `undoLast` return `{ok:true, lines, state, created, time}` or `{ok:false, error}`. A group that changes nothing returns `ok` with empty `lines` and writes nothing.
+- `readLog` returns the newest entries first. `checkData` returns `{ok, problems:[sentences]}`.
+- Period and link indexes count from 0.
+- "Today" comes from the `today` option, then the `MISSIONS_TODAY` environment variable, then the clock.
+- `resolveDataDir(flag)` in `store.mjs` applies the `--data` / `MISSIONS_DATA` / `./data` rule.
+- A lock file in the system temp folder lets the server and the command line write at the same time safely.
+- Removing a mail deletes only its `.md`; the original file stays, because undo cannot restore binaries.
+- A mission file with an unclosed header, or one that is not UTF-8, is refused instead of rewritten.
+- New ids also skip numbers found in `changes.jsonl`, so an undone mission's number is never reused.
+- `app/test/index.js` loads the test files, because newer Node versions do not search a folder argument.
+
 `undoLast` restores the `before` text of the newest entry that is not an undo and has not been undone, and refuses if any of those files no longer matches its `after` text ("M-013 was changed since; undo it by hand").
 
 ## Command line (`app/missions.mjs`)
