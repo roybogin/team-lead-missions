@@ -175,6 +175,8 @@ node app/missions.mjs [--data <dir>] log [-n <count>]
 node app/missions.mjs [--data <dir>] check
 ```
 
+`list --all` adds done missions after the open ones. Change lines of one `apply` call are parsed without checking ids first, so a later line can name a mission an earlier line creates; the store checks ids as it applies the group.
+
 `list` prints one line per open mission in importance order: position, id, status, length, people, due, title. `apply` prints the log lines it produced and, after a move, the three missions on each side of the moved one. All lines of one `apply` call are one change group. Exit code 0 on success, 1 on a refused change with the reason on stderr.
 
 ## Server (`app/server.mjs`)
@@ -189,6 +191,8 @@ node app/missions.mjs [--data <dir>] check
 | `POST /api/undo` | Undoes the last change. Same response shape. |
 | `GET /api/events` | Server-sent events; sends `changed` when anything under the data folder changes on disk, so edits made by an agent show up without a reload. |
 | `GET /files/<id>/mails/<name>` | Serves an original mail file. |
+
+A wrong method on a known route is a 405. `POST /api/undo` needs no body.
 
 Ids and file names from requests are validated against the pattern and resolved inside the data folder; anything else is a 400.
 

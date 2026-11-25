@@ -8,15 +8,7 @@ purpose: actionable task backlog — grep '^## ' for the index
 
 Order is priority: the top unblocked task is next. Done tasks live in TODO-ARCHIVE.md. The contract for all of them is [DESIGN.md](DESIGN.md).
 
-## Build the command line
-`app/missions.mjs` as specified in DESIGN.md. This is how the agent on the work machine changes missions.
-Done when: tests run every sub-command against a temporary copy of the sample and check output, exit codes and the files on disk.
-
-## Build the local server
-`app/server.mjs` as specified in DESIGN.md: state, apply, undo, events, static files, mail files, host and origin checks.
-Done when: tests start the server on a temporary copy and exercise every route, including a refused change, a path-traversal attempt, a wrong Host header, and an event arriving after a file is edited on disk.
-
-## Port the board to the server (blocked: local server)
+## Port the board to the server
 Move `prototype/board.html` into `app/public/` and replace browser storage with the API. Add the "New mission" button and live refresh.
 Done when: a headless-Chrome script drives drag between squares, reorder in "By importance", the done bar, a text change, opening a mission page, editing notes, adding a person and a link, undo, and creating a mission, and each one is visible in the files on disk.
 

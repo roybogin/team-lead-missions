@@ -10,3 +10,9 @@ Outcome: the Jira plan was dropped. The project is now a private mission board o
 
 ## Build the file store and the change engine — 2026-11-25
 Outcome: `app/lib/format.mjs`, `changes.mjs` and `store.mjs` read and write the data folder, apply change groups atomically, log them and undo them; `sample-data/` holds the 15 invented missions. Built by an Opus agent. Checked: `node --test app/test/` passes 50 of 50, and a separate 31-check acceptance script written only from DESIGN.md passes (text changes, CRLF and unknown-key round trip, invalid group writes nothing, undo of new missions and mails, undo refused after an outside edit). Not run on Windows or Node 18/20.
+
+## Build the command line — 2026-11-25
+Outcome: `app/missions.mjs` with `list`, `show`, `apply`, `undo`, `log`, `check`; several change lines in one `apply` form one group, and a later line may name a mission an earlier line creates. Built by a Sonnet agent. Checked: 11 tests pass; by hand I created a mission and moved it in one call, confirmed a bad second line leaves the files unchanged with exit code 1, a stale "blocked -> done" is refused, Hebrew text, quotes, `|` and a Windows path survive, and two undos restore the sample. Not run on Windows.
+
+## Build the local server — 2026-11-25
+Outcome: `app/server.mjs` serves the board folder, state, apply, undo, change events and mail files on 127.0.0.1. Built by a Sonnet agent; I fixed one defect it missed (undo refused an empty request body) and added a test. Checked: 12 tests pass; by hand, 14 path-traversal attempts returned 400 or 404 with no file content, a wrong Host and a foreign or null Origin got 403, the server was not reachable on the LAN address, and a file edited on disk produced a change event. The polling fallback for file watching and Windows are unverified.
