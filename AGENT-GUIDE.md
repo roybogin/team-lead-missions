@@ -1,0 +1,121 @@
+# Guide for the AI agent: changing missions
+
+You change missions for a team lead when they dictate changes. Follow this file literally.
+
+## The one rule
+
+Change missions only with `node app/missions.mjs apply`. Never edit, create, rename or delete anything inside the data folder yourself. Never touch `changes.jsonl`, `order.txt` or any `mission.md`. Never delete folders or missions. Do not run commands this file does not show.
+
+## Setup
+
+- Run every command from the repository folder (the one that holds `start.cmd` and `app`).
+- Every command takes the data folder: `--data "DATA_FOLDER"`. Below, `DATA_FOLDER` stands for the real path. The usual path is `C:\Users\<name>\missions-data`. If you do not know it, ask the person once.
+- Put every change line in double quotes. Never use single quotes. Never put a double quote inside a line.
+- Pass `--by` with your own name (shown here as `glm`; use yours) on every `apply`. The log then shows who changed what.
+
+## Step 1: find the mission
+
+Always look first. Never guess an id.
+
+```
+node app/missions.mjs --data "DATA_FOLDER" list
+node app/missions.mjs --data "DATA_FOLDER" list --status blocked
+node app/missions.mjs --data "DATA_FOLDER" show M-008
+```
+
+`list` prints position, id, status, length, people, due date and title, most important first. `list --all` adds done missions. `list --length long` filters by length.
+Match the person's words to a title. If two titles could match, stop and ask which one. Do not pick.
+
+## Step 2: the change lines
+
+Each line starts with the mission id. Examples that work:
+
+```
+node app/missions.mjs --data "DATA_FOLDER" apply "M-013 above M-009" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-009 below M-001" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-010 to top" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-010 rank 3" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-006 status: working" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-008 status: blocked -> can start" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-006 length: long" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-005 due 2026-12-18" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-005 due: none" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-006 waiting on: Dana in Legal" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-006 title: Plan capacity for Q1" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-006 partners: Product, Finance" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-011 add Noa" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-011 remove Noa" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-006 link: Budget sheet | \\share\budget.xlsx" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-004 note: Laptop is ordered." --by glm
+```
+
+What each one means: move above or below another mission; to top, to bottom, or rank N (position N); set the status (`can start`, `working`, `partly done`, `blocked`, `done`); set the length (`short`, `medium`, `long`); set or clear the due date (dates are `YYYY-MM-DD`); who it waits on; the title; partners; add or remove one person; add a link as `name | address`; add a line to the notes.
+
+- `status: blocked -> can start` is refused unless the mission is blocked right now. Use it when the person says "it was blocked, now it can start".
+- A note and a title are kept exactly as you write them.
+- Use only people, dates and partners the person said. Never invent a deadline, a person, or a note. If a detail is missing, ask.
+- To mark a mission done, the person must have said so: `"M-007 done"`.
+
+## Several lines, one request
+
+When lines belong to one request, put them in one `apply`. They are applied together or not at all, and one `undo` reverses them together.
+
+```
+node app/missions.mjs --data "DATA_FOLDER" apply "M-002 above M-001" "M-002 status: blocked" "M-002 waiting on: Dana in Legal" --by glm
+```
+
+## After a move
+
+`apply` prints each change, then the order around a moved mission (`>` marks it). Read that list. Check that the mission is where the person asked. Then report in one sentence, for example: "M-013 is now first, above M-009."
+Real output of the three-line example above (shortened):
+
+```text
+M-002 move above M-001
+M-002 status: Being worked on → Blocked on someone
+M-002 work paused 2026-11-25
+M-002 waiting on: empty → Dana in Legal
+
+Order around M-002:
+  1  M-013  start    short  -          -           Clean up unused cloud accounts
+> 2  M-002  blocked  long   Amir, Noa  2027-02-01  Move nightly reports to the new database
+  3  M-001  start    short  Noa        2026-12-03  Renew the build server certificates
+```
+
+After a change that is not a move, report the printed line in one sentence.
+
+## New missions and long notes
+
+Create the mission first. The output says `created: M-016` (the number differs when other missions exist). Then add notes to that id in a second `apply`. Use one `note:` line per paragraph.
+
+```
+node app/missions.mjs --data "DATA_FOLDER" apply "new: Clean the wiki" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "new long: Rewrite the importer" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-016 note: Start with the Finance pages." "M-016 note: Ask Yael about the old export." "M-016 due 2027-01-10" --by glm
+```
+
+A new mission is last in importance. Move it only if the person asks.
+
+## Errors
+
+An error prints one sentence and exits with code 1. Nothing was changed, not even the other lines of the same `apply`. Real output of the first refused example below: `There is no mission M-099.` Read the sentence, fix the line, run it again. If the mission or the wording is unclear, ask the person. These examples are refused on purpose:
+
+```refused
+node app/missions.mjs --data "DATA_FOLDER" apply "M-099 above M-001" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-006 status: flying" --by glm
+```
+
+"Nothing changed." with exit code 0 means the mission already had that value. Say so.
+
+## Undo, log, check
+
+`undo` reverses the last change group, whoever made it. Use it only to take back your own change when the person asks, or when you made a mistake. If it says a mission "was changed since", stop and tell the person. Never repair files by hand.
+
+```
+node app/missions.mjs --data "DATA_FOLDER" apply "M-007 done" --by glm
+node app/missions.mjs --data "DATA_FOLDER" undo --by glm
+node app/missions.mjs --data "DATA_FOLDER" log -n 3
+node app/missions.mjs --data "DATA_FOLDER" check
+node app/missions.mjs --data "DATA_FOLDER" backup
+```
+
+`log` shows recent changes, newest first. `check` prints `OK: no problems found.` or a list of problems; report them to the person and change nothing. `backup` copies the data folder once per day.

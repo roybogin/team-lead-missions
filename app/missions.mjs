@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Command line for the mission board. See docs/DESIGN.md, "Command line".
+import path from 'node:path';
 import { readState, applyChanges, undoLast, readLog, checkData, resolveDataDir } from './lib/store.mjs';
+import { backupIfDue } from './lib/backup.mjs';
 import { parseChangeLine } from './lib/changes.mjs';
 import { normalizeId, STATUS_KEYS, LENGTH_KEYS, statusLabel, lengthLabel, statusKey, lengthKey } from './lib/format.mjs';
 
@@ -12,17 +14,22 @@ const USAGE = `Mission board command line
   node app/missions.mjs [--data <dir>] undo
   node app/missions.mjs [--data <dir>] log [-n <count>]
   node app/missions.mjs [--data <dir>] check
+  node app/missions.mjs [--data <dir>] backup [--to <dir>] [--keep <n>]
 
 Examples of change lines (all lines of one apply call are one change group):
   apply "M-013 above M-009"
   apply "M-008 status: blocked" "M-008 waiting on: Dana in Legal"
   apply "new: Clean the wiki" --by glm
 
+backup copies the whole data folder to <backups>/<YYYY-MM-DD>/ once a day (default: a folder named backups beside the data folder, keeping 14).
+
 The data folder is --data, else the MISSIONS_DATA environment variable, else ./data.
 Statuses: ${STATUS_KEYS.join(', ')}. Lengths: ${LENGTH_KEYS.join(', ')}.`;
 
 class UsageError extends Error {}
 
+// Output cut short by a pipe (for example `| head`) is not an error; the change itself is already written.
+process.stdout.on('error', (e) => { if (e && e.code === 'EPIPE') process.exit(process.exitCode || 0); else throw e; });
 const out = (s = '') => process.stdout.write(s + '\n');
 function die(msg) {
   process.stderr.write(String(msg).replace(/\s*\n\s*/g, ' ').trim() + '\n');
@@ -33,7 +40,7 @@ function die(msg) {
 function parseArgs(argv) {
   const opts = { all: false };
   const pos = [];
-  const valued = { '--data': 'data', '--by': 'by', '--status': 'status', '--length': 'length', '-n': 'n' };
+  const valued = { '--data': 'data', '--by': 'by', '--status': 'status', '--length': 'length', '-n': 'n', '--to': 'to', '--keep': 'keep' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--all') { opts.all = true; continue; }
@@ -173,11 +180,23 @@ async function cmdCheck(dataDir) {
   process.exitCode = 1;
 }
 
+async function cmdBackup(dataDir, opts) {
+  let keep;
+  if (opts.keep != null) {
+    keep = Number(opts.keep);
+    if (!Number.isInteger(keep) || keep < 1) throw new UsageError(`"${opts.keep}" is not a number of backups to keep; use for example: backup --keep 14.`);
+  }
+  const r = await backupIfDue(dataDir, { backupDir: opts.to ? path.resolve(opts.to) : undefined, keep });
+  if (!r.ok) throw new UsageError(r.error);
+  if (!r.made) { out("Today's backup already exists; nothing was copied."); return; }
+  out(`Backup made at ${r.made}` + (r.removed.length ? `, and ${r.removed.length} older backup${r.removed.length === 1 ? '' : 's'} removed.` : '.'));
+}
+
 async function main(argv) {
   const { opts, pos } = parseArgs(argv);
   const cmd = pos.shift();
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') { out(USAGE); return; }
-  const known = ['list', 'show', 'apply', 'undo', 'log', 'check'];
+  const known = ['list', 'show', 'apply', 'undo', 'log', 'check', 'backup'];
   if (!known.includes(cmd)) throw new UsageError(`"${cmd}" is not a command; use ${known.join(', ')} or help.`);
   const dataDir = resolveDataDir(opts.data);
   switch (cmd) {
@@ -187,6 +206,7 @@ async function main(argv) {
     case 'undo': return cmdUndo(dataDir, opts);
     case 'log': return cmdLog(dataDir, opts);
     case 'check': return cmdCheck(dataDir);
+    case 'backup': return cmdBackup(dataDir, opts);
   }
 }
 
