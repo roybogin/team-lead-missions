@@ -1,0 +1,498 @@
+// Drives the real board in headless Chrome (Chrome DevTools Protocol over Node's built-in WebSocket)
+// against a temporary copy of sample-data, and checks both the page and the files on disk.
+//   node app/test/ui-check.mjs        (needs Node 22 and /usr/bin/google-chrome, or CHROME=<path>)
+// Drags use real pointer input (Input.dispatchMouseEvent, with Input.setInterceptDrags and
+// Input.dispatchDragEvent to carry the drag across, which headless Chrome needs).
+
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { startServer } from '../server.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(HERE, '..', '..');
+const CHROME = process.env.CHROME || '/usr/bin/google-chrome';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- DevTools client ----------
+class Cdp {
+  constructor(ws) {
+    this.ws = ws; this.id = 0; this.pending = new Map(); this.handlers = [];
+    ws.addEventListener('message', (m) => {
+      const msg = JSON.parse(m.data);
+      if (msg.id) { const p = this.pending.get(msg.id); if (p) { this.pending.delete(msg.id); msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result); } }
+      else for (const h of this.handlers) h(msg);
+    });
+  }
+  static async open(url) {
+    const ws = new WebSocket(url);
+    await new Promise((res, rej) => { ws.addEventListener('open', res); ws.addEventListener('error', () => rej(new Error('Cannot open the DevTools socket.'))); });
+    return new Cdp(ws);
+  }
+  send(method, params = {}) {
+    const id = ++this.id;
+    return new Promise((resolve, reject) => { this.pending.set(id, { resolve, reject }); this.ws.send(JSON.stringify({ id, method, params })); });
+  }
+  on(fn) { this.handlers.push(fn); }
+  once(method, ms = 3000) {
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => { this.handlers = this.handlers.filter((h) => h !== h1); reject(new Error('Timed out waiting for ' + method)); }, ms);
+      const h1 = (msg) => { if (msg.method === method) { clearTimeout(t); this.handlers = this.handlers.filter((h) => h !== h1); resolve(msg.params); } };
+      this.handlers.push(h1);
+    });
+  }
+}
+
+// ---------- state shared by the checks ----------
+const results = [];
+const problems = [];       // page exceptions and console errors
+let refusals = 0, cdp, dataDir, shotDir, shotN = 0, base;
+
+const disk = {
+  read: (rel) => fs.readFile(path.join(dataDir, ...rel.split('/')), 'utf8'),
+  exists: async (rel) => { try { await fs.stat(path.join(dataDir, ...rel.split('/'))); return true; } catch { return false; } },
+  mission: (id) => disk.read(`missions/${id}/mission.md`),
+  order: async () => (await disk.read('order.txt')).split(/\r?\n/).filter(Boolean),
+  list: (rel) => fs.readdir(path.join(dataDir, ...rel.split('/'))),
+};
+const headerValue = (text, key) => { const m = new RegExp('^' + key + ':[ \\t]*(.*)$', 'm').exec(text.split(/\r?\n---\r?\n/)[0] || ''); return m ? m[1].trim() : null; };
+function splitDoc(text) {
+  const lines = text.split('\n'); let seen = 0, at = 0;
+  for (let i = 0; i < lines.length; i++) { at += lines[i].length + 1; if (lines[i] === '---' && ++seen === 2) break; }
+  return { header: text.slice(0, at), notes: text.slice(at) };
+}
+async function snapshot() {
+  const out = {};
+  async function walk(abs, rel) {
+    for (const e of await fs.readdir(abs, { withFileTypes: true })) {
+      const r = rel ? rel + '/' + e.name : e.name;
+      if (e.isDirectory()) await walk(path.join(abs, e.name), r); else out[r] = await fs.readFile(path.join(abs, e.name), 'utf8');
+    }
+  }
+  await walk(dataDir, '');
+  return JSON.stringify(out);
+}
+
+// ---------- page helpers ----------
+async function ev(expr) {
+  const r = await cdp.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error('Page script failed: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text));
+  return r.result.value;
+}
+async function waitFor(expr, ms = 4000, what = expr) {
+  const end = Date.now() + ms;
+  for (;;) {
+    let v; try { v = await ev(expr); } catch { v = false; }
+    if (v) return v;
+    if (Date.now() > end) throw new Error('Timed out waiting for: ' + what);
+    await sleep(60);
+  }
+}
+async function waitDisk(fn, ms = 4000, what = 'the files') {
+  const end = Date.now() + ms;
+  for (;;) {
+    let v; try { v = await fn(); } catch { v = false; }
+    if (v) return v;
+    if (Date.now() > end) throw new Error('Timed out waiting for ' + what + ' on disk');
+    await sleep(60);
+  }
+}
+const rectOf = (sel) => ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({block:'nearest'}); const r = e.getBoundingClientRect(); return {x:r.left,y:r.top,w:r.width,h:r.height,b:r.bottom,r:r.right}; })()`);
+async function need(sel) { const r = await rectOf(sel); if (!r) throw new Error('Not on the page: ' + sel); return r; }
+const mouse = (type, x, y, extra = {}) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, ...extra });
+async function click(sel) {
+  const r = await need(sel);
+  const x = r.x + r.w / 2, y = r.y + Math.min(r.h / 2, 14);
+  await mouse('mouseMoved', x, y, { button: 'none', buttons: 0 });
+  await mouse('mousePressed', x, y); await mouse('mouseReleased', x, y);
+}
+async function typeInto(sel, text) {
+  await click(sel);
+  await cdp.send('Input.insertText', { text });
+}
+const key = async (k, code = k, vk = 0) => {
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, windowsVirtualKeyCode: vk, text: k === 'Enter' ? '\r' : undefined });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: vk });
+};
+const enter = () => key('Enter', 'Enter', 13);
+async function setValue(sel, value) { // for date and number inputs: set, then fire the events a person's edit fires
+  await ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.focus(); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event('input', {bubbles:true})); e.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+}
+async function shot(name) {
+  const r = await cdp.send('Page.captureScreenshot', { format: 'png' });
+  await fs.writeFile(path.join(shotDir, String(++shotN).padStart(2, '0') + '-' + name + '.png'), Buffer.from(r.data, 'base64'));
+}
+
+// Real drag: press, move, let Chrome hand the drag over (setInterceptDrags), then drive dragEnter/Over/Drop.
+async function dragTo(fromSel, toPoint) {
+  const r = await need(fromSel);
+  const from = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+  const to = await toPoint();
+  await cdp.send('Input.setInterceptDrags', { enabled: true });
+  const intercepted = cdp.once('Input.dragIntercepted', 3000);
+  await mouse('mouseMoved', from.x, from.y, { button: 'none', buttons: 0 });
+  await mouse('mousePressed', from.x, from.y);
+  for (let i = 1; i <= 4; i++) await mouse('mouseMoved', from.x + i * 4, from.y + i * 4);
+  const { data } = await intercepted;
+  const d = (type, x, y) => cdp.send('Input.dispatchDragEvent', { type, x, y, data });
+  await d('dragEnter', from.x + 16, from.y + 16);
+  const steps = 5;
+  for (let i = 1; i <= steps; i++) await d('dragOver', from.x + (to.x - from.x) * i / steps, from.y + (to.y - from.y) * i / steps);
+  await d('dragOver', to.x, to.y);
+  await d('drop', to.x, to.y);
+  await mouse('mouseReleased', to.x, to.y);
+  await cdp.send('Input.setInterceptDrags', { enabled: false });
+  dragMode.real++;
+}
+const dragMode = { real: 0 };
+// A point just below the last card of a cell, or in the upper part of a given card.
+const belowLast = (cellSel) => async () => {
+  const c = await need(cellSel);
+  const last = await ev(`(() => { const cs = document.querySelectorAll(${JSON.stringify(cellSel + ' .card')}); const r = cs[cs.length-1].getBoundingClientRect(); return {x:r.left+r.width/2, y:r.bottom+4}; })()`);
+  return { x: last.x, y: Math.min(last.y, c.b - 2) };
+};
+const aboveCard = (cardSel) => async () => { const r = await need(cardSel); return { x: r.x + r.w / 2, y: r.y + 3 }; };
+const centre = (sel) => async () => { const r = await need(sel); return { x: r.x + r.w / 2, y: r.y + r.h / 2 }; };
+
+const cardIds = (scope) => ev(`[...document.querySelectorAll(${JSON.stringify(scope + ' .card')})].map((c) => c.dataset.id)`);
+
+// ---------- checks ----------
+const checks = [];
+const check = (name, fn) => checks.push({ name, fn });
+const must = (cond, msg) => { if (!cond) throw new Error(msg); };
+
+check('1 board loads: 14 open cards, 1 done, next mission headline', async () => {
+  const open = await ev(`document.querySelectorAll('#board .card').length`);
+  const done = await ev(`document.querySelectorAll('#donebar .card').length`);
+  const head = await ev(`document.querySelector('#next h1').textContent.trim()`);
+  const title = headerValue(await disk.mission('M-009'), 'title');
+  must(open === 14, `${open} open cards, expected 14`);
+  must(done === 1, `${done} cards in the done bar, expected 1`);
+  must(head === title, `headline "${head}", expected "${title}"`);
+  await shot('board-by-status');
+});
+
+check('2 by status: drag M-013 into Blocked / Short', async () => {
+  await dragTo('.card[data-id="M-013"]', belowLast('.cell[data-status="blocked"][data-length="short"]'));
+  await waitFor(`!!document.querySelector('.cell[data-status="blocked"][data-length="short"] .card[data-id="M-013"]')`, 4000, 'M-013 in the Blocked/Short square');
+  const st = headerValue(await disk.mission('M-013'), 'status');
+  must(st === 'blocked', `mission.md says status: ${st}`);
+  await shot('after-status-drag');
+});
+
+check('3 by importance: drag M-007 above the first card', async () => {
+  await click('.switch button[data-view="rank"]');
+  await waitFor(`document.querySelector('.grid.by-rank')`);
+  await dragTo('.card[data-id="M-007"]', aboveCard('#board .card'));
+  await waitFor(`document.querySelector('#board .card').dataset.id === 'M-007'`, 4000, 'M-007 first on the page');
+  const order = await disk.order();
+  must(order[0] === 'M-007', `order.txt starts with ${order[0]}`);
+  const page = await cardIds('#board');
+  must(page.join() === order.join(), 'page order differs from order.txt');
+  await shot('after-importance-drag');
+});
+
+check('4 by length: drag a short mission into the Long column', async () => {
+  await click('.switch button[data-view="length"]');
+  await waitFor(`document.querySelector('.grid.by-length')`);
+  must(headerValue(await disk.mission('M-001'), 'length') === 'short', 'M-001 is not short to begin with');
+  await dragTo('.card[data-id="M-001"]', belowLast('.cell[data-length="long"]'));
+  await waitFor(`!!document.querySelector('.cell[data-length="long"] .card[data-id="M-001"]')`, 4000, 'M-001 in the Long column');
+  const len = headerValue(await disk.mission('M-001'), 'length');
+  must(len === 'long', `mission.md says length: ${len}`);
+  await shot('after-length-drag');
+});
+
+check('5 done bar: drag a card onto it', async () => {
+  await dragTo('.card[data-id="M-004"]', centre('#donebar'));
+  await waitFor(`!!document.querySelector('#donebar .card[data-id="M-004"]')`, 4000, 'M-004 in the done bar');
+  const st = headerValue(await disk.mission('M-004'), 'status');
+  must(st === 'done', `mission.md says status: ${st}`);
+  must(!(await disk.order()).includes('M-004'), 'M-004 is still in order.txt');
+  must((await ev(`document.querySelectorAll('#donebar .card').length`)) === 2, 'done bar does not hold 2 cards');
+  await shot('after-done-drag');
+});
+
+check('6 text change: "M-010 to top" works, nonsense changes nothing', async () => {
+  await typeInto('#cmdtext', 'M-010 to top');
+  await enter();
+  await waitDisk(async () => (await disk.order())[0] === 'M-010', 4000, 'M-010 first in order.txt');
+  const okMsg = await ev(`({cls: document.getElementById('msg').className, text: document.getElementById('msg').textContent})`);
+  must(/\bok\b/.test(okMsg.cls) && okMsg.text.includes('M-010'), `message after success: "${okMsg.text}" (${okMsg.cls})`);
+  await shot('text-change');
+  const before = await snapshot();
+  await typeInto('#cmdtext', 'blah blah nonsense');
+  await enter();
+  await waitFor(`document.getElementById('msg').textContent.length > 0 && !document.getElementById('msg').classList.contains('ok')`, 3000, 'a red error message');
+  const bad = await ev(`document.getElementById('msg').textContent`);
+  await sleep(300);
+  must((await snapshot()) === before, 'a file changed after the nonsense line');
+  must(bad.length > 5, 'error message is empty');
+  await ev(`document.getElementById('cmdtext').value = ''`);
+  await shot('text-error');
+});
+
+check('7 mission page M-003: title, note headings, 3 mails, links', async () => {
+  await click('.card[data-id="M-003"]');
+  await waitFor(`!document.getElementById('pageview').hidden`);
+  const info = await ev(`({
+    title: document.querySelector('.page-title').value, hash: location.hash,
+    h3: [...document.querySelectorAll('.notes h3')].map((h) => h.textContent),
+    mails: document.querySelectorAll('.item[data-mail]').length,
+    mailLink: (document.querySelector('.item[data-mail] a') || {}).getAttribute && document.querySelector('.item[data-mail] a').getAttribute('href'),
+    links: document.querySelectorAll('.item[data-link]').length,
+    web: [...document.querySelectorAll('.item[data-link] a')].map((a) => a.getAttribute('href') + '|' + a.target),
+    path: [...document.querySelectorAll('.item[data-link] .path')].map((p) => p.querySelector('code').textContent + '|' + p.querySelector('button').textContent),
+    notePaths: document.querySelectorAll('.notes .path').length,
+  })`);
+  must(info.title === headerValue(await disk.mission('M-003'), 'title'), `title "${info.title}"`);
+  must(info.hash === '#M-003', `hash ${info.hash}`);
+  must(info.h3.join('|') === 'Background|Where it stands|Decisions|Data', `headings ${info.h3.join('|')}`);
+  must(info.mails === 3, `${info.mails} mails`);
+  must(info.mailLink === '/files/M-003/mails/2026-11-09-questionnaire.eml', `mail link ${info.mailLink}`);
+  must(info.links === 2, `${info.links} links`);
+  must(info.web.length === 1 && info.web[0] === 'https://intranet.example/audit/2025|_blank', `web links ${info.web}`);
+  must(info.path.length === 1 && info.path[0] === '\\\\share\\missions\\M-003|Copy path', `path links ${info.path}`);
+  must(info.notePaths >= 1, 'no copy-path button inside the notes');
+  const fetched = await ev(`fetch('/files/M-003/mails/2026-11-09-questionnaire.eml').then((r) => r.status)`);
+  must(fetched === 200, `original mail file answers ${fetched}`);
+  await shot('mission-page');
+});
+
+check('8 editing the notes changes the notes and nothing else', async () => {
+  const before = splitDoc(await disk.mission('M-003'));
+  await click('[data-edit-notes]');
+  await waitFor(`document.getElementById('notes-edit')`);
+  await ev(`(() => { const t = document.getElementById('notes-edit'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); })()`);
+  await cdp.send('Input.insertText', { text: '\nAdded by the check.\n' });
+  await shot('notes-editor');
+  await click('[data-edit-notes]');
+  await waitDisk(async () => (await disk.mission('M-003')).includes('Added by the check.'), 4000, 'the new notes');
+  const after = splitDoc(await disk.mission('M-003'));
+  must(after.header === before.header, 'the header changed');
+  must(after.notes === before.notes + '\nAdded by the check.\n', 'notes are not the old notes plus the addition');
+  await waitFor(`document.querySelector('.notes').textContent.includes('Added by the check.')`);
+});
+
+check('9 person added and removed, deadline changed, importance 1', async () => {
+  await typeInto('[data-add-person]', 'Noa');
+  await enter();
+  await waitDisk(async () => headerValue(await disk.mission('M-003'), 'people') === 'me, Noa', 4000, 'people: me, Noa');
+  await waitFor(`document.querySelectorAll('.person').length === 2`);
+  await click('[data-rm-person="Noa"]');
+  await waitDisk(async () => headerValue(await disk.mission('M-003'), 'people') === 'me', 4000, 'people: me');
+  await setValue('[data-f="due"]', '2026-12-31');
+  await waitDisk(async () => headerValue(await disk.mission('M-003'), 'due') === '2026-12-31', 4000, 'due: 2026-12-31');
+  await setValue('[data-rankpos]', '1');
+  await waitDisk(async () => (await disk.order())[0] === 'M-003', 4000, 'M-003 first in order.txt');
+  await waitFor(`document.querySelector('[data-rankpos]').value === '1'`);
+  await shot('page-edits');
+});
+
+let mailsBefore;
+check('10 add a link and a mail through the forms', async () => {
+  await click('[data-add="link"]');
+  await typeInto('#it-name', 'Check link');
+  await typeInto('#it-target', 'https://example.org/check');
+  await click('[data-save-item]');
+  await waitDisk(async () => (await disk.mission('M-003')).includes('link: Check link | https://example.org/check'), 4000, 'the link header line');
+  await waitFor(`document.querySelectorAll('.item[data-link]').length === 3`);
+  await click('[data-add="link"]');
+  await typeInto('#it-name', 'Windows folder');
+  await typeInto('#it-target', 'C:\\work\\check');
+  await click('[data-save-item]');
+  await waitFor(`document.querySelectorAll('.item[data-link] .path').length === 2`);
+  const winOpensNothing = await ev(`[...document.querySelectorAll('.item[data-link]')].filter((i) => i.textContent.includes('C:\\\\work\\\\check') && i.querySelector('a')).length === 0`);
+  must(winOpensNothing, 'a Windows path got a clickable link');
+  mailsBefore = await disk.list('missions/M-003/mails');
+  await click('[data-add="mail"]');
+  await typeInto('#it-subject', 'Check mail subject');
+  await typeInto('#it-from', 'Checker');
+  await setValue('#it-date', '2026-11-24');
+  await typeInto('#it-body', 'Body of the check mail.');
+  await shot('add-mail-form');
+  await click('[data-save-item]');
+  await waitDisk(async () => (await disk.list('missions/M-003/mails')).length === mailsBefore.length + 1, 4000, 'a new mail file');
+  const added = (await disk.list('missions/M-003/mails')).find((f) => !mailsBefore.includes(f));
+  const text = await disk.read('missions/M-003/mails/' + added);
+  must(/^subject: Check mail subject$/m.test(text) && /^from: Checker$/m.test(text) && /^date: 2026-11-24$/m.test(text) && text.includes('Body of the check mail.'), 'mail file lacks its header or text: ' + JSON.stringify(text));
+  await waitFor(`document.querySelectorAll('.item[data-mail]').length === 4`);
+  await shot('mail-added');
+});
+
+check('11 undo reverts the last change on disk and on the page', async () => {
+  await click('[data-back]');
+  await waitFor(`!document.getElementById('boardview').hidden`);
+  await click('#undo');
+  await waitDisk(async () => (await disk.list('missions/M-003/mails')).length === mailsBefore.length, 4000, 'the mail file gone');
+  await waitFor(`document.querySelector('#log li .who:nth-child(3), #log li .who:nth-child(2)') && /undo/.test(document.querySelector('#log li').textContent)`, 4000, 'an undo entry at the top of the log');
+  await click('.card[data-id="M-003"]');
+  await waitFor(`document.querySelectorAll('.item[data-mail]').length === 3`, 4000, '3 mails on the page');
+  must((await disk.mission('M-003')).includes('link: Windows folder | C:\\work\\check'), 'undo went too far: the Windows link is gone');
+  await shot('after-undo');
+  await click('[data-back]');
+});
+
+check('12 new mission: folder M-016 exists and its page opens', async () => {
+  await click('#newbtn');
+  await typeInto('#new-title', 'Check the printer queue');
+  await ev(`(() => { const s = document.getElementById('new-length'); s.value = 'medium'; })()`);
+  await shot('new-mission-form');
+  await click('#new-create');
+  await waitDisk(() => disk.exists('missions/M-016/mission.md'), 4000, 'missions/M-016/mission.md');
+  const text = await disk.mission('M-016');
+  must(headerValue(text, 'title') === 'Check the printer queue' && headerValue(text, 'length') === 'medium', 'M-016 header wrong: ' + text.slice(0, 120));
+  await waitFor(`location.hash === '#M-016' && !document.getElementById('pageview').hidden && document.querySelector('.page-title').value === 'Check the printer queue'`, 4000, 'the M-016 page');
+  await shot('new-mission-page');
+  await click('[data-back]');
+  await waitFor(`!document.getElementById('boardview').hidden`);
+});
+
+check('13 outside change by the command line appears without a reload', async () => {
+  await click('.switch button[data-view="rank"]');
+  await ev(`window.__marker = 'same page'; window.__flashed = []; new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => { if (n.querySelectorAll) n.querySelectorAll('.card.flash').forEach((c) => window.__flashed.push(c.dataset.id)); }))).observe(document.getElementById('board'), {childList: true, subtree: true}); true`);
+  must((await cardIds('#board'))[0] !== 'M-002', 'M-002 is already first');
+  await new Promise((resolve, reject) => execFile(process.execPath, [path.join(ROOT, 'app', 'missions.mjs'), '--data', dataDir, 'apply', 'M-002 to top', '--by', 'glm'], (e, so, se) => (e ? reject(new Error(se || e.message)) : resolve())));
+  const t0 = Date.now();
+  await waitFor(`document.querySelector('#board .card').dataset.id === 'M-002'`, 3000, 'M-002 first on the page within 3 seconds');
+  const took = Date.now() - t0;
+  await waitFor(`document.querySelector('#log li .who') && document.querySelector('#log li .who').textContent === 'glm'`, 3000, 'glm at the top of the log');
+  const same = await ev(`window.__marker`);
+  const flashed = await ev(`window.__flashed`);
+  must(same === 'same page', 'the page was reloaded');
+  must(flashed.includes('M-002'), 'M-002 did not flash; flashed: ' + flashed.join());
+  must((await disk.order())[0] === 'M-002', 'order.txt does not start with M-002');
+  await shot('outside-change-' + took + 'ms');
+});
+
+check('14 typing is not interrupted by a refresh; it catches up after', async () => {
+  await click('.card[data-id="M-003"]');
+  await waitFor(`!document.getElementById('pageview').hidden`);
+  await click('[data-f="partners"]');
+  await cdp.send('Input.insertText', { text: ' + Ops' });
+  await new Promise((resolve, reject) => execFile(process.execPath, [path.join(ROOT, 'app', 'missions.mjs'), '--data', dataDir, 'apply', 'M-003 waiting on: Nobody Special', '--by', 'glm'], (e, so, se) => (e ? reject(new Error(se || e.message)) : resolve())));
+  await sleep(1500);
+  const during = await ev(`({partners: document.querySelector('[data-f="partners"]').value, waiting: document.querySelector('[data-f="waiting"]').value, focused: document.activeElement === document.querySelector('[data-f="partners"]')})`);
+  must(during.partners.endsWith(' + Ops') && during.focused, 'typed text or focus was lost: ' + JSON.stringify(during));
+  must(during.waiting === 'Dana in Legal', 'the page re-rendered under the typist: waiting is ' + during.waiting);
+  await key('Tab', 'Tab', 9);
+  await waitFor(`document.querySelector('[data-f="waiting"]').value === 'Nobody Special'`, 3000, 'the refresh after typing ended');
+  await waitDisk(async () => headerValue(await disk.mission('M-003'), 'partners') === 'Legal, Finance + Ops', 3000, 'partners saved');
+  await shot('typing-guard');
+  await click('[data-back]');
+});
+
+check('15 dark theme and layout survive a reload; #M-003 reload; Back button', async () => {
+  await click('#theme'); await click('#theme');
+  must((await ev(`document.documentElement.dataset.theme`)) === 'dark', 'theme is not dark after two clicks');
+  await click('.switch button[data-view="length"]');
+  await cdp.send('Page.reload'); await waitFor(`document.querySelectorAll('.card').length > 0`);
+  const after = await ev(`({theme: document.documentElement.dataset.theme, view: document.querySelector('.switch button[aria-pressed="true"]').dataset.view, bg: getComputedStyle(document.body).backgroundColor})`);
+  must(after.theme === 'dark' && after.view === 'length', 'after reload: ' + JSON.stringify(after));
+  await shot('dark-by-length');
+  await click('.card[data-id="M-003"]');
+  await waitFor(`location.hash === '#M-003'`);
+  await cdp.send('Page.reload');
+  await waitFor(`!document.getElementById('pageview').hidden && document.querySelector('.page-title') && document.querySelector('.page-title').value.includes('audit')`, 4000, 'the M-003 page after reload');
+  await shot('reload-on-hash');
+  await ev(`history.back()`);
+  await waitFor(`!document.getElementById('boardview').hidden && location.hash === ''`, 3000, 'the board after Back');
+  await ev(`history.forward()`);
+  await waitFor(`!document.getElementById('pageview').hidden && location.hash === '#M-003'`, 3000, 'the page after Forward');
+  await ev(`history.back()`);
+  await waitFor(`!document.getElementById('boardview').hidden`);
+  await click('#theme'); // back to auto
+});
+
+check('16 markup in notes and titles is shown as text', async () => {
+  await ev(`window.__xss = undefined`);
+  const evil = '<img src=x onerror="window.__xss=1">';
+  await typeInto('#cmdtext', 'M-011 note: ' + evil);
+  await enter();
+  await waitDisk(async () => (await disk.mission('M-011')).includes(evil), 4000, 'the note');
+  await ev(`document.getElementById('cmdtext').value = ''`);
+  await typeInto('#cmdtext', 'M-005 title: <i>Fix</i> & "quote" <script>window.__xss=2</script>');
+  await enter();
+  await waitFor(`document.querySelector('.card[data-id="M-005"] .title').textContent.includes('<script>')`, 4000, 'the new title on the card');
+  must((await ev(`document.querySelectorAll('.card .title i, .card .title script').length`)) === 0, 'the title produced elements');
+  await click('.card[data-id="M-011"]');
+  await waitFor(`!document.getElementById('pageview').hidden`);
+  const info = await ev(`({text: document.querySelector('.notes').textContent, imgs: document.querySelectorAll('#pageview img').length})`);
+  await sleep(300);
+  must(info.text.includes(evil), 'the note is not shown as text: ' + info.text);
+  must(info.imgs === 0, 'an <img> element exists');
+  must((await ev(`typeof window.__xss`)) === 'undefined', 'window.__xss was set');
+  await shot('xss-as-text');
+  await click('[data-back]');
+});
+
+check('17 no page exceptions or console errors', async () => {
+  must(problems.length === 0, problems.join(' || '));
+  must(refusals === 1, `${refusals} refused requests were logged by Chrome, expected exactly the one from check 6`);
+});
+
+// ---------- run ----------
+async function main() {
+  let server, chrome, userDir, exitCode = 0;
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'mission-ui-'));
+  shotDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mission-ui-shots-'));
+  try {
+    dataDir = path.join(tmpRoot, 'data');
+    await fs.cp(path.join(ROOT, 'sample-data'), dataDir, { recursive: true });
+    server = await startServer({ dataDir, port: 0 });
+    base = server.url;
+    userDir = path.join(tmpRoot, 'chrome');
+    chrome = spawn(CHROME, ['--headless=new', '--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${userDir}`, '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--window-size=1400,1000', 'about:blank'], { stdio: 'ignore' });
+    let chromeFailed = null;
+    chrome.on('error', (e) => { chromeFailed = e; });
+    let port = null;
+    for (let i = 0; i < 150 && !port; i++) {
+      if (chromeFailed) throw chromeFailed;
+      try { port = (await fs.readFile(path.join(userDir, 'DevToolsActivePort'), 'utf8')).split('\n')[0].trim(); } catch { await sleep(100); }
+    }
+    if (!port) throw new Error('Chrome did not report a DevTools port.');
+    let target;
+    for (let i = 0; i < 50 && !target; i++) {
+      try { target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page'); } catch { /* not yet */ }
+      if (!target) await sleep(100);
+    }
+    if (!target) throw new Error('Chrome has no page to drive.');
+    cdp = await Cdp.open(target.webSocketDebuggerUrl);
+    cdp.on((msg) => {
+      if (msg.method === 'Runtime.exceptionThrown') problems.push('exception: ' + (msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text));
+      if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') problems.push('console.error: ' + msg.params.args.map((a) => a.value ?? a.description).join(' '));
+      // Chrome logs every HTTP 400 as a console error. Check 6 provokes exactly one refused change on purpose.
+      const refusal = msg.method === 'Log.entryAdded' && /status of 400/.test(msg.params.entry.text) && /\/api\/apply$/.test(msg.params.entry.url || '');
+      if (refusal) refusals++;
+      else if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') problems.push('log: ' + msg.params.entry.text + ' ' + (msg.params.entry.url || ''));
+    });
+    for (const d of ['Page', 'Runtime', 'Log']) await cdp.send(d + '.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 1300, deviceScaleFactor: 1, mobile: false });
+    await cdp.send('Page.navigate', { url: base });
+    await waitFor(`document.querySelectorAll('.card').length > 0`, 8000, 'the board to load');
+
+    for (const c of checks) {
+      try { await c.fn(); results.push({ name: c.name, ok: true }); console.log('PASS ' + c.name); }
+      catch (e) {
+        results.push({ name: c.name, ok: false });
+        console.log('FAIL ' + c.name + ': ' + (e && e.message ? e.message : e));
+        try { await shot('FAILED-' + c.name.split(' ')[0]); } catch { /* page gone */ }
+      }
+    }
+    if (results.some((r) => !r.ok)) exitCode = 1;
+    console.log(`\n${results.filter((r) => r.ok).length} of ${results.length} checks passed; ${dragMode.real} drags used real pointer input (Input.dispatchMouseEvent + Input.dispatchDragEvent).`);
+  } catch (e) {
+    console.log('FAIL setup: ' + (e && e.stack ? e.stack : e));
+    exitCode = 1;
+  } finally {
+    try { if (cdp) cdp.ws.close(); } catch { /* ignore */ }
+    if (chrome) { chrome.kill('SIGKILL'); await sleep(200); }
+    try { if (server) await server.close(); } catch { /* ignore */ }
+    await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
+    console.log('Screenshots: ' + shotDir);
+  }
+  process.exit(exitCode);
+}
+main();

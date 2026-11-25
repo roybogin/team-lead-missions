@@ -179,7 +179,7 @@ test('static files and unknown routes', () => withServer(async (s) => {
   assert.equal(r.status, 200);
   assert.match(r.headers['content-type'], /^text\/html/);
   assert.match(r.headers['cache-control'], /no-store/);
-  assert.match(r.text, /not ported yet/);
+  assert.match(r.text, /Mission board/);
   assert.equal((await req(s, '/index.html')).status, 200);
   assert.equal((await req(s, '/nothing-here.js')).status, 404);
   assert.equal((await req(s, '/api/nothing')).status, 404);

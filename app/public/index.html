@@ -1,1 +1,56 @@
-<!doctype html><meta charset="utf-8"><title>Mission board</title><p>The board is not ported yet.</p>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mission board</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="board.css">
+</head>
+<body>
+<div class="errbar" id="errbar" role="alert" hidden><span id="errtext"></span><button type="button" class="x" id="errclose" aria-label="Dismiss">×</button></div>
+<div class="conn" id="conn" role="status" hidden>Disconnected, retrying…</div>
+<div id="app">
+  <div id="boardview">
+    <div class="top">
+      <div class="next" id="next"></div>
+      <div class="tools">
+        <div class="switch" role="group" aria-label="Layout">
+          <button type="button" data-view="status">By status</button>
+          <button type="button" data-view="length">By length</button>
+          <button type="button" data-view="rank">By importance</button>
+        </div>
+        <button type="button" class="btn" id="newbtn">New mission</button>
+        <button type="button" class="btn" id="theme"></button>
+      </div>
+    </div>
+    <form class="newform" id="newform" hidden>
+      <input class="field" id="new-title" aria-label="Title of the new mission" placeholder="Title of the new mission" autocomplete="off">
+      <select class="field" id="new-length" aria-label="Length">
+        <option value="short">Short (up to 2 weeks)</option>
+        <option value="medium">Medium (up to a month)</option>
+        <option value="long">Long (over a month)</option>
+      </select>
+      <button type="submit" class="btn" id="new-create">Create</button>
+      <button type="button" class="linkbtn" id="new-cancel">Cancel</button>
+    </form>
+    <div id="board"></div>
+    <div class="donebar" id="donebar"></div>
+    <div class="foot">
+      <section>
+        <h2>Change by text</h2>
+        <p>Type a change and press Enter. Examples: <code>M-013 above M-009</code>, <code>M-008 can start</code>, <code>M-010 to top</code>, <code>M-006 note: talk to Dana first</code>, <code>M-011 add Noa</code></p>
+        <div class="cmd"><input id="cmdtext" aria-label="Change line" autocomplete="off" placeholder="M-013 above M-009"><button type="button" class="btn" id="cmdgo">Apply</button></div>
+        <div class="msg" id="msg" role="status"></div>
+      </section>
+      <section>
+        <div class="bar"><h2>What changed</h2><span><button type="button" class="linkbtn" id="undo">Undo last</button></span></div>
+        <ul class="log" id="log"></ul>
+      </section>
+    </div>
+  </div>
+  <div id="pageview" hidden></div>
+</div>
+<script src="board.js"></script>
+</body>
+</html>

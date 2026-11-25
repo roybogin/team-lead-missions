@@ -16,3 +16,6 @@ Outcome: `app/missions.mjs` with `list`, `show`, `apply`, `undo`, `log`, `check`
 
 ## Build the local server — 2026-11-25
 Outcome: `app/server.mjs` serves the board folder, state, apply, undo, change events and mail files on 127.0.0.1. Built by a Sonnet agent; I fixed one defect it missed (undo refused an empty request body) and added a test. Checked: 12 tests pass; by hand, 14 path-traversal attempts returned 400 or 404 with no file content, a wrong Host and a foreign or null Origin got 403, the server was not reachable on the LAN address, and a file edited on disk produced a change event. The polling fallback for file watching and Windows are unverified.
+
+## Port the board to the server — 2026-11-25
+Outcome: `app/public/` holds the board (three layouts, done bar, mission page, dark mode, change by text, log with undo) reading and writing through the server, plus a "New mission" button, live refresh when an agent changes files, and the open mission in the URL. Built by a Sonnet agent, which also fixed a prototype bug where the drop line could swallow a drop. Checked: `node app/test/ui-check.mjs` passes 17 of 17 in headless Chrome using real pointer drags, verifying each action on the page and in the files; I reran it and looked at the screenshots. Unverified: the "disconnected, retrying" path, the phone-width layout, and any browser other than Chrome.

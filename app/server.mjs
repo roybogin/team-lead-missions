@@ -195,7 +195,7 @@ export async function startServer({ dataDir, port = 4173, host = HOST } = {}) {
 
   const answer = async (res, r) => {
     if (!r.ok) return sendError(res, 400, scrub(r.error));
-    return sendJson(res, 200, { ok: true, lines: r.lines, state: await stateBody() });
+    return sendJson(res, 200, { ok: true, lines: r.lines, created: r.created || [], state: await stateBody() });
   };
 
   async function handle(req, res) {
