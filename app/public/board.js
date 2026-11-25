@@ -31,6 +31,7 @@
   let flash = new Set();
   let pendingRefresh = false;
   let touched = false;
+  let fileDragOn = false;
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -176,7 +177,7 @@
       if (changed || firstLoad) render();
     });
   }
-  const blocked = () => !!drag || (!!pageId && (editingNotes || touched));
+  const blocked = () => !!drag || fileDragOn || (!!pageId && (editingNotes || touched));
   function requestRefresh() {
     if (blocked()) { pendingRefresh = true; return; }
     pendingRefresh = false;
@@ -414,6 +415,103 @@
     document.querySelectorAll('.dragging').forEach((n) => n.classList.remove('dragging'));
     flushPending();
   });
+
+  /* ---- dropping mail files (out of Outlook, or .msg / .eml files out of Explorer) ---- */
+  // A card drag carries text; a file drag carries "Files". Only file drags are handled here.
+  const MAIL_LIMIT = 25 * 1024 * 1024;
+  let fileDragTimer = null;
+  const isFileDrag = (e) => !drag && !!e.dataTransfer && Array.from(e.dataTransfer.types || []).indexOf('Files') >= 0;
+  function hint(text, saving) {
+    const h = $('drophint');
+    h.textContent = text || '';
+    h.hidden = !text;
+    h.classList.toggle('saving', !!saving);
+  }
+  // Where a dropped mail goes: the open mission page, a card, or (anywhere else on the board) a new mission.
+  function fileTarget(el) {
+    if (pageId && M[pageId]) return { id: pageId, el: $('pageview') };
+    const card = el && el.closest && el.closest('.card');
+    if (card && M[card.dataset.id]) return { id: card.dataset.id, el: card };
+    return { id: null, el: $('maildrop') };
+  }
+  function clearFileUi() {
+    document.querySelectorAll('.fileover').forEach((n) => n.classList.remove('fileover'));
+    document.body.classList.remove('filedrag');
+  }
+  function endFileDrag() {
+    clearTimeout(fileDragTimer);
+    fileDragOn = false;
+    clearFileUi();
+    if (!$('drophint').classList.contains('saving')) hint('');
+    flushPending();
+  }
+  function showFileTarget(e) {
+    fileDragOn = true;
+    const t = fileTarget(e.target);
+    if (!t.el.classList.contains('fileover')) { clearFileUi(); t.el.classList.add('fileover'); }
+    document.body.classList.add('filedrag');
+    if (!$('drophint').classList.contains('saving')) hint(t.id ? 'Drop to attach the mail to ' + t.id + ': ' + M[t.id].title : 'Drop to start a new mission from the mail');
+    // dragleave is unreliable when the pointer leaves the window; dragover repeats while it stays.
+    clearTimeout(fileDragTimer);
+    fileDragTimer = setTimeout(endFileDrag, 400);
+  }
+  document.addEventListener('dragenter', (e) => { if (isFileDrag(e)) { e.preventDefault(); showFileTarget(e); } });
+  document.addEventListener('dragover', (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault(); // also keeps the browser from opening the file in place of the board
+    e.dataTransfer.dropEffect = 'copy';
+    showFileTarget(e);
+  });
+  document.addEventListener('dragleave', (e) => { if (fileDragOn && !e.relatedTarget) endFileDrag(); });
+  document.addEventListener('drop', (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    const t = fileTarget(e.target);
+    const files = Array.from(e.dataTransfer.files || []);
+    endFileDrag();
+    if (files.length) saveMails(files, t.id);
+  });
+
+  async function upload(url, f) {
+    let res;
+    try {
+      res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+    } catch (e) {
+      return { ok: false, error: '"' + f.name + '" could not be sent. Drop files, not folders, and check that the board server is running.' };
+    }
+    try { return await res.json(); } catch (e) { return { ok: false, error: 'The server sent an answer the board cannot read.' }; }
+  }
+  // Each file is one change group. On the board, the first file starts the mission and the rest join it.
+  function saveMails(files, id) {
+    const problems = [];
+    const good = files.filter((f) => {
+      if (!/\.(msg|eml)$/i.test(f.name)) { problems.push('"' + f.name + '" is not a mail: only Outlook mails (.msg) and saved mails (.eml) can be attached.'); return false; }
+      if (f.size > MAIL_LIMIT) { problems.push('"' + f.name + '" is too large (the limit is 25 MB).'); return false; }
+      return true;
+    });
+    if (!good.length) { showError(problems.join(' ')); return Promise.resolve(); }
+    const startNew = !id;
+    return enqueue(async () => {
+      let target = id;
+      const saved = [];
+      for (let i = 0; i < good.length; i++) {
+        const f = good[i];
+        hint('Saving ' + (good.length > 1 ? (i + 1) + ' of ' + good.length + ': ' : '') + f.name + '…', true);
+        const url = target ? '/api/missions/' + encodeURIComponent(target) + '/mails?name=' + encodeURIComponent(f.name) : '/api/mails/new?name=' + encodeURIComponent(f.name);
+        const r = await upload(url, f);
+        if (!r.ok) { problems.push(r.error || '"' + f.name + '" was refused.'); continue; }
+        if (!target) target = r.id;
+        saved.push(r);
+        setState(r.state);
+      }
+      hint('');
+      pendingRefresh = false;
+      if (problems.length) showError(problems.join(' ')); else clearError();
+      if (saved.length && startNew && target) { navigate(target); return; }
+      render();
+      if (saved.length && !pageId) say((saved.length > 1 ? saved.length + ' mails' : 'Mail') + ' attached to ' + target + ': ' + saved.map((r) => (r.lines[r.lines.length - 1] || '').replace(/^M-\d+ mail added: /, '')).join('; '), true);
+    });
+  }
 
   /* ---- notes ---- */
   function saveNotes() {

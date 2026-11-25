@@ -7,11 +7,15 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import * as F from './format.mjs';
 import * as C from './changes.mjs';
+import { parseMailFile, safeFileName, uniqueFileName } from './mailfile.mjs';
 
 const LOG = 'changes.jsonl';
 const ORDER = 'order.txt';
 const MISSIONS = 'missions';
 const REL_OK = /^(order\.txt|missions\/M-\d{3,}\/mission\.md|missions\/M-\d{3,}\/mails\/[^/\\]+\.md)$/;
+// An original mail file (a dropped .msg or .eml) that a change group created.
+const ORIGINAL_OK = /^missions\/M-\d{3,}\/mails\/[^./\\][^/\\]*\.(msg|eml)$/i;
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
 // --data flag, then MISSIONS_DATA, then ./data.
 export function resolveDataDir(flag, env = process.env) {
@@ -199,6 +203,59 @@ async function guarded(fn) {
   try { return await fn(); } catch (e) { return { ok: false, error: e.message }; }
 }
 
+// A new binary file, written beside its final name and renamed into place. Never replaces a file.
+async function writeNewFile(file, bytes) {
+  const dir = path.dirname(file);
+  await fs.mkdir(dir, { recursive: true });
+  const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
+  try {
+    const fh = await fs.open(tmp, 'wx');
+    try { await fh.writeFile(bytes); await fh.sync(); } finally { await fh.close(); }
+    if (await fs.stat(file).catch(() => null)) throw new Error(`${path.basename(file)} already exists`);
+    await renameRetry(tmp, file);
+  } catch (e) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw e;
+  }
+}
+
+// Remove an original mail file, then the mails and mission folders if that left them empty.
+async function removeOriginal(dataDir, rel) {
+  await fs.rm(toAbs(dataDir, rel), { force: true });
+  const id = rel.split('/')[1];
+  await fs.rmdir(path.join(dataDir, MISSIONS, id, 'mails')).catch(() => {});
+  if ((await readRaw(path.join(dataDir, MISSIONS, id, 'mission.md'))) == null) await fs.rmdir(path.join(dataDir, MISSIONS, id)).catch(() => {});
+}
+
+// Write a checked change group (and any new original files), then log it. On a failure, put
+// everything back. originals: [{ rel, bytes }].
+async function commitGroup(dataDir, snapshot, r, opts, originals = []) {
+  const placed = [];
+  try {
+    for (const o of originals) { await writeNewFile(toAbs(dataDir, o.rel), o.bytes); placed.push(o.rel); }
+  } catch (e) {
+    for (const rel of placed) await removeOriginal(dataDir, rel).catch(() => {});
+    throw new Error(`Could not save ${originals[placed.length].rel.split('/').pop()}: ${e.message}. Nothing was changed.`);
+  }
+  try {
+    await commit(dataDir, r.writes);
+  } catch (e) {
+    for (const rel of placed) await removeOriginal(dataDir, rel).catch(() => {});
+    throw e;
+  }
+  const entry = { by: opts.by || 'cli', lines: r.lines, files: r.writes };
+  if (originals.length) entry.originals = Object.fromEntries(originals.map((o) => [o.rel, { size: o.bytes.length, sha256: sha256(o.bytes) }]));
+  try {
+    return await appendLog(dataDir, snapshot, entry, opts);
+  } catch (e) {
+    for (const [rel, w] of Object.entries(r.writes)) {
+      await (w.before == null ? removeFile(dataDir, rel) : writeAtomic(toAbs(dataDir, rel), w.before)).catch(() => {});
+    }
+    for (const rel of placed) await removeOriginal(dataDir, rel).catch(() => {});
+    throw new Error(`Could not add to ${LOG}: ${e.message}. Nothing was changed.`);
+  }
+}
+
 // Apply one group of changes. All are checked before anything is written.
 // opts: { by, today: 'YYYY-MM-DD', now: Date | () => Date }
 // Returns { ok: true, lines, state, created, time } or { ok: false, error }.
@@ -209,18 +266,41 @@ export async function applyChanges(dataDir, changes, opts = {}) {
     if (!r.ok) return r;
     const state = C.buildState(r.snapshot);
     if (!Object.keys(r.writes).length) return { ok: true, lines: [], state, created: [] };
-    await commit(dataDir, r.writes);
-    let entry;
-    try {
-      entry = await appendLog(dataDir, snapshot, { by: opts.by || 'cli', lines: r.lines, files: r.writes }, opts);
-    } catch (e) {
-      for (const [rel, w] of Object.entries(r.writes)) {
-        await (w.before == null ? removeFile(dataDir, rel) : writeAtomic(toAbs(dataDir, rel), w.before)).catch(() => {});
-      }
-      throw new Error(`Could not add to ${LOG}: ${e.message}. Nothing was changed.`);
-    }
+    const entry = await commitGroup(dataDir, snapshot, r, opts);
     return { ok: true, lines: r.lines, state, created: r.created, time: entry.time };
   }));
+}
+
+// Attach a dropped mail file (.msg or .eml) to a mission, or with id null start a new mission
+// (status start, length short, title = the subject) with it. The original bytes are saved in the
+// mission's mails/ folder under a safe, unused name, and a mail file names it in `file:`.
+// One change group, logged with the original's size and hash so undo can remove it.
+// Returns { ok: true, id, mail, file, lines, state, created, time } or { ok: false, error }.
+export async function attachMail(dataDir, { id = null, name, bytes }, opts = {}) {
+  return guarded(async () => {
+    const parsed = parseMailFile(name, bytes);
+    if (!parsed.ok) return parsed;
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const data = Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
+    return withLock(dataDir, async () => {
+      const snapshot = await loadSnapshot(dataDir);
+      const target = id == null ? C.nextMissionId(snapshot) : F.normalizeId(id);
+      if (!target) return { ok: false, error: `"${id}" is not a mission id; write it like M-003.` };
+      const taken = new Set((await readDir(path.join(dataDir, MISSIONS, target, 'mails'))).map((e) => e.name.toLowerCase()));
+      const file = uniqueFileName(safeFileName(name), taken);
+      const subject = parsed.subject || file.replace(/\.[^.]*$/, '');
+      const changes = [];
+      if (id == null) changes.push({ type: 'new', title: subject });
+      changes.push({ type: 'mail', id: target, add: { subject, from: parsed.from, date: parsed.date, body: parsed.body, file } });
+      const r = C.applyToSnapshot(snapshot, changes, { today: todayFrom(opts) });
+      if (!r.ok) return r;
+      if (id == null && r.created[0] !== target) throw new Error('The new mission did not get the expected number; nothing was changed.');
+      const pre = C.mailsPrefix(target);
+      const mail = Object.keys(r.writes).find((k) => k.startsWith(pre) && r.writes[k].before == null).slice(pre.length);
+      const entry = await commitGroup(dataDir, snapshot, r, opts, [{ rel: pre + file, bytes: data }]);
+      return { ok: true, id: target, mail, file, lines: r.lines, state: C.buildState(r.snapshot), created: r.created, time: entry.time };
+    });
+  });
 }
 
 const fileLabel = (rel) => { const m = /^missions\/(M-\d{3,})\//.exec(rel); return m ? m[1] : rel; };
@@ -242,9 +322,20 @@ export async function undoLast(dataDir, opts = {}) {
       if (now !== after) return { ok: false, error: `${fileLabel(rel)} was changed since; undo it by hand.` };
       writes[rel] = { before: after, after: f.before == null ? null : f.before };
     }
+    // Original mail files the change saved: removed when they are still as saved; gone already is fine.
+    const originals = target.originals && typeof target.originals === 'object' ? target.originals : {};
+    const remove = [];
+    for (const [rel, o] of Object.entries(originals)) {
+      if (!ORIGINAL_OK.test(rel)) return { ok: false, error: `The last change names a file "${rel}" that undo will not touch; undo it by hand.` };
+      const now = await readRaw(toAbs(dataDir, rel));
+      if (now == null) continue;
+      if (!o || typeof o !== 'object' || now.length !== o.size || sha256(now) !== o.sha256) return { ok: false, error: `${fileLabel(rel)} was changed since; undo it by hand.` };
+      remove.push(rel);
+    }
     await commit(dataDir, writes);
+    for (const rel of remove) await removeOriginal(dataDir, rel);
     const lines = (target.lines || []).map((l) => 'undo: ' + l);
-    const entry = await appendLog(dataDir, snapshot, { by: opts.by || 'cli', undo: target.time, lines, files: writes }, opts);
+    const entry = await appendLog(dataDir, snapshot, { by: opts.by || 'cli', undo: target.time, lines, files: writes, ...(remove.length ? { removed: remove } : {}) }, opts);
     return { ok: true, lines, state: await readState(dataDir), time: entry.time };
   }));
 }

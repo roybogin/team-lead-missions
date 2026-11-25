@@ -8,13 +8,9 @@ purpose: actionable task backlog — grep '^## ' for the index
 
 Order is priority: the top unblocked task is next. Done tasks live in TODO-ARCHIVE.md. The contract for all of them is [DESIGN.md](DESIGN.md).
 
-## Drag a mail from Outlook into the mission board
-Asked 2026-11-25. Dropped on a mission, the mail attaches to it (subject, sender, date, text, saved file). Dropped on the board, it creates a new "Can start" mission from the mail. Unknown until tested on the work machine: whether Outlook there hands the browser a `.msg` file on drop.
-Done when: `.eml` and `.msg` files dropped on the page land in the mission's `mails/` folder with subject, sender, date and text read out of them, checked by tests with sample files; and I have tried a real drag from the work Outlook.
-
-## Make it easy to run on the work machine
-A `start.cmd` that starts the server and opens the browser, a short README on carrying the folder in and choosing the data folder, daily backup of the data folder on server start (keep 14), and a guide file telling the agent there how to make changes through the command line.
-Done when: a fresh copy of the repository starts with one double-click on Windows and the guide's examples all run.
+## First run on the work machine (blocked: user)
+Nothing has run on Windows yet. Carry the repository in, double-click `start.cmd`, and tell me what happens. Things to try, in order: the board opens with an empty data folder; create a mission and drag it; point the agent there at `AGENT-GUIDE.md` and dictate one change; drag a mail straight out of Outlook onto the board (whether Outlook hands the browser a file is the one thing that could not be tested); drag a saved `.msg` from Explorer as the fallback.
+Done when: each of those five has a yes or a described failure.
 
 ## Open file links and mail originals from the board
 A page served over http cannot open `\\share\…` paths or hand a `.msg` to Outlook, so today the board only offers "Copy path". Add a server route that opens a path with the system's default program, allowed only for paths that appear in a mission's links, notes or mails folder.

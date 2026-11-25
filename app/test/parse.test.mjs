@@ -66,7 +66,10 @@ test('forgiving about case, id spelling and a trailing comma or full stop', () =
   assert.deepEqual(one('M 10 TO TOP.'), [{ type: 'rank', id: 'M-010', to: 'top' }]);
   assert.deepEqual(one('M-011 add Noa,'), [{ type: 'person', id: 'M-011', add: 'Noa' }]);
   assert.deepEqual(one('M-011 add Noa, Amir'), [{ type: 'person', id: 'M-011', add: 'Noa' }, { type: 'person', id: 'M-011', add: 'Amir' }]);
-  assert.deepEqual(one('New: Clean the wiki.'), [{ type: 'new', title: 'Clean the wiki' }]);
+  // Free text is kept exactly as typed: only commands forgive a trailing comma or full stop.
+  assert.deepEqual(one('New: Clean the wiki.'), [{ type: 'new', title: 'Clean the wiki.' }]);
+  assert.deepEqual(one('M-004 note: Laptop is ordered.'), [{ type: 'note', id: 'M-004', text: 'Laptop is ordered.' }]);
+  assert.deepEqual(one('M-004 title: Onboard Dana, the new hire.'), [{ type: 'set', id: 'M-004', field: 'title', value: 'Onboard Dana, the new hire.' }]);
 });
 
 test('canonical log lines read back as the same change', () => {

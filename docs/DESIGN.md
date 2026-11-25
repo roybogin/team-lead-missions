@@ -135,7 +135,7 @@ M-006 link: Budget sheet | \\share\budget.xlsx
 new: Clean the wiki          new long: Rewrite the importer
 ```
 
-Parsing is forgiving about case, id spelling, and a trailing comma or full stop. Status words accepted: can start / ready / not started / unblocked; working / being worked on / in progress / started; partly done / partial / parked / paused; blocked / waiting; done / finished / closed. A line that cannot be understood returns an error with examples and changes nothing.
+Parsing is forgiving about case, id spelling, and a trailing comma or full stop on commands; the text of a note, a title or a new mission is kept exactly as typed. Status words accepted: can start / ready / not started / unblocked; working / being worked on / in progress / started; partly done / partial / parked / paused; blocked / waiting; done / finished / closed. A line that cannot be understood returns an error with examples and changes nothing.
 
 Each applied change is described by one line in the log's `lines`, in the canonical form shown in the JSON example above (`M-013 status: Can start → Blocked on someone`, `M-013 move above M-008`, `M-011 who+: Noa`, `M-006 note+: …`, `M-005 work started 2026-11-25`).
 
@@ -191,10 +191,26 @@ node app/missions.mjs [--data <dir>] check
 | `POST /api/undo` | Undoes the last change. Same response shape. |
 | `GET /api/events` | Server-sent events; sends `changed` when anything under the data folder changes on disk, so edits made by an agent show up without a reload. |
 | `GET /files/<id>/mails/<name>` | Serves an original mail file. |
+| `POST /api/missions/<id>/mails?name=<file>` | Attaches a dropped `.msg` or `.eml` to a mission. Raw `application/octet-stream` body, 25 MB limit. Returns `{ok, lines, id, mail, file, state}`. |
+| `POST /api/mails/new?name=<file>` | Creates a mission from a dropped mail (status `start`, length `short`, title = subject) with the mail attached. |
 
 A wrong method on a known route is a 405. `POST /api/undo` needs no body.
 
 Ids and file names from requests are validated against the pattern and resolved inside the data folder; anything else is a 400.
+
+## Dropped mails
+
+`app/lib/mailfile.mjs` reads subject, sender, date and plain text out of the bytes of an `.eml` (MIME) or `.msg` (Outlook compound file) without any package: `parseMailFile(name, bytes)` returns `{ok:true, subject, from, date, body}` or `{ok:false, error}`. Anything else, and any damaged file, is refused with a sentence.
+
+`attachMail(dataDir, {id|null, name, bytes}, opts)` in the store saves the original under its cleaned name (a suffix `-2`, `-3` on a clash), writes the `.md` beside it with `file:` naming the original, and logs one change group. The log entry lists `originals: {path: {size, sha256}}`; undo removes them and refuses if one changed. A mail without a date gets today's date. Dates are taken in the machine's local time zone.
+
+On the board, a drag carrying files is a mail drop (told apart from a card drag by `dataTransfer.types`): on a card or a mission page it attaches, anywhere else on the board or on the "Drop a mail here to start a mission" strip it starts a mission.
+
+## Running on the work machine
+
+- `start.cmd` checks for Node.js, picks the data folder (`MISSIONS_DATA`, else `%USERPROFILE%\missions-data`, created empty on first run), makes the daily backup, starts the server on port 4173 and opens the browser.
+- `node app/missions.mjs backup [--to <dir>] [--keep <n>]` copies the data folder once per day to a `backups` folder beside it (never inside it), under a dated name, and keeps the newest 14. A copy is made under a temporary name and renamed when complete.
+- `README.md` is for the person; `AGENT-GUIDE.md` is the complete instruction for the AI agent on that machine. A test runs every command in the guide against the sample, so the guide cannot drift from the tool.
 
 ## Board (`app/public/`)
 
@@ -212,4 +228,4 @@ The prototype, ported:
 
 ## Later
 
-Dragging a mail from Outlook into the board, daily backups of the data folder, a start script and carry-in instructions for Windows, a guide file for the agent on the work machine, import of the existing OneNote page.
+Opening file links and mail originals from the board, a guard against two edits of the same notes, a decision on protecting the data folder, import of the existing OneNote page. See [TODO.md](TODO.md).

@@ -10,6 +10,7 @@
 <body>
 <div class="errbar" id="errbar" role="alert" hidden><span id="errtext"></span><button type="button" class="x" id="errclose" aria-label="Dismiss">×</button></div>
 <div class="conn" id="conn" role="status" hidden>Disconnected, retrying…</div>
+<div class="drophint" id="drophint" role="status" aria-live="polite" hidden></div>
 <div id="app">
   <div id="boardview">
     <div class="top">
@@ -34,6 +35,7 @@
       <button type="submit" class="btn" id="new-create">Create</button>
       <button type="button" class="linkbtn" id="new-cancel">Cancel</button>
     </form>
+    <div class="maildrop" id="maildrop"><b>Drop a mail here to start a mission</b><span>Drag it out of Outlook, or drop a saved .msg or .eml file. Drop it on a card to attach it to that mission.</span></div>
     <div id="board"></div>
     <div class="donebar" id="donebar"></div>
     <div class="foot">

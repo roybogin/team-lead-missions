@@ -6,9 +6,10 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readState, readLog, applyChanges, undoLast, resolveDataDir } from './lib/store.mjs';
+import { readState, readLog, applyChanges, undoLast, attachMail, resolveDataDir } from './lib/store.mjs';
 import { parseChangeText } from './lib/changes.mjs';
 import { ID_PATTERN } from './lib/format.mjs';
+import { MAIL_FILE_LIMIT } from './lib/mailfile.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(HERE, 'public');
@@ -81,22 +82,32 @@ async function serveFile(res, dir, segments, { download }) {
   send(res, 200, body, headers);
 }
 
-function readBody(req) {
+function readBytes(req, limit = BODY_LIMIT, tooLarge = 'The request is too large (the limit is 2 MB).') {
   return new Promise((resolve, reject) => {
     const declared = Number(req.headers['content-length']);
-    if (declared > BODY_LIMIT) { req.resume(); reject(new HttpError(400, 'The request is too large (the limit is 2 MB).')); return; }
+    if (declared > limit) { req.resume(); reject(new HttpError(400, tooLarge)); return; }
     const chunks = [];
     let size = 0;
     let failed = false;
     req.on('data', (c) => {
       if (failed) return;
       size += c.length;
-      if (size > BODY_LIMIT) { failed = true; chunks.length = 0; reject(new HttpError(400, 'The request is too large (the limit is 2 MB).')); return; }
+      if (size > limit) { failed = true; chunks.length = 0; reject(new HttpError(400, tooLarge)); return; }
       chunks.push(c);
     });
-    req.on('end', () => { if (!failed) resolve(Buffer.concat(chunks).toString('utf8')); });
+    req.on('end', () => { if (!failed) resolve(Buffer.concat(chunks)); });
     req.on('error', (e) => { if (!failed) reject(e); });
   });
+}
+const readBody = async (req) => (await readBytes(req)).toString('utf8');
+
+// The `name` parameter of a mail upload: one plain file name, decoded once.
+function fileNameParam(url) {
+  const q = String(url || '').indexOf('?');
+  const query = q < 0 ? '' : url.slice(q + 1).split('#')[0];
+  const raw = query.split('&').find((p) => p.startsWith('name='));
+  if (raw === undefined) throw new HttpError(400, 'Say the name of the mail file: add ?name=<file name> to the address.');
+  try { return cleanSegment(raw.slice(5)); } catch { throw new HttpError(400, 'That file name is not allowed; rename the file and drop it again.'); }
 }
 
 async function readJson(req) {
@@ -195,7 +206,8 @@ export async function startServer({ dataDir, port = 4173, host = HOST } = {}) {
 
   const answer = async (res, r) => {
     if (!r.ok) return sendError(res, 400, scrub(r.error));
-    return sendJson(res, 200, { ok: true, lines: r.lines, created: r.created || [], state: await stateBody() });
+    const mail = r.file ? { id: r.id, mail: r.mail, file: r.file } : {};
+    return sendJson(res, 200, { ok: true, lines: r.lines, created: r.created || [], ...mail, state: await stateBody() });
   };
 
   async function handle(req, res) {
@@ -235,6 +247,21 @@ export async function startServer({ dataDir, port = 4173, host = HOST } = {}) {
         return answer(res, await applyChanges(dir, changes, { by: 'board' }));
       });
     }
+    // A dropped mail file, sent as its raw bytes: attach it to a mission, or start a new mission with it.
+    const mailRoute = /^\/api\/missions\/([^/]+)\/mails$/.exec(rawPath);
+    if (mailRoute || rawPath === '/api/mails/new') {
+      if (method !== 'POST') throw new HttpError(405, 'Use POST for this address.');
+      let id = null;
+      if (mailRoute) {
+        id = cleanSegment(mailRoute[1]);
+        if (!ID_PATTERN.test(id)) throw new HttpError(400, 'That is not a mission id like M-003.');
+      }
+      const name = fileNameParam(req.url);
+      const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+      if (type !== 'application/octet-stream') throw new HttpError(400, 'Send the mail file itself, as application/octet-stream.');
+      const bytes = await readBytes(req, MAIL_FILE_LIMIT, 'The file is too large (the limit is 25 MB).');
+      return enqueue(async () => answer(res, await attachMail(dir, { id, name, bytes }, { by: 'board' })));
+    }
     if (rawPath === '/api/events') {
       if (method !== 'GET') throw new HttpError(405, 'Use GET for this address.');
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Content-Type-Options': 'nosniff' });
@@ -263,6 +290,7 @@ export async function startServer({ dataDir, port = 4173, host = HOST } = {}) {
 
   const server = http.createServer((req, res) => {
     handle(req, res).catch((e) => {
+      if (!req.complete) req.resume(); // a refused upload: drain it so the answer gets through
       if (res.headersSent) { res.end(); return; }
       if (e instanceof HttpError) return sendError(res, e.status, e.message);
       console.error('Request failed:', scrub(e && e.stack ? e.stack : e));

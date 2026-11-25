@@ -10,6 +10,13 @@ import * as F from './format.mjs';
 export const missionRel = (id) => `missions/${id}/mission.md`;
 export const mailsPrefix = (id) => `missions/${id}/mails/`;
 
+// The id the next `new` change in a group on this snapshot will get.
+export function nextMissionId(snapshot) {
+  let max = snapshot.maxNumber || 0;
+  for (const id of snapshot.folders || []) max = Math.max(max, F.idNumber(id));
+  return 'M-' + String(max + 1).padStart(3, '0');
+}
+
 class ChangeError extends Error {}
 const refuse = (msg) => { throw new ChangeError(msg); };
 
@@ -426,10 +433,12 @@ function statusOrLength(text, id) {
 // Parse one change line. Returns { ok: true, changes: [...] } or { ok: false, error }.
 // With a state, ids that do not exist are refused here already.
 export function parseChangeLine(text, state) {
-  const raw = String(text == null ? '' : text).trim().replace(/[\s.,;]+$/, '');
+  // A trailing comma or full stop is forgiven on commands, but free text (a note, a title) is kept exactly as typed.
+  const full = String(text == null ? '' : text).trim();
+  const raw = full.replace(/[\s.,;]+$/, '');
   if (!raw) return fail('Type a change first. ' + EXAMPLES);
 
-  let m = /^new(?:\s+(short|medium|long))?\s*:\s*(.+)$/i.exec(raw);
+  let m = /^new(?:\s+(short|medium|long))?\s*:\s*(.+)$/i.exec(full);
   if (m) return ok([{ type: 'new', title: m[2].trim(), ...(m[1] ? { length: m[1].toLowerCase() } : {}) }]);
 
   const im = ID_IN_TEXT.exec(raw);
@@ -437,10 +446,11 @@ export function parseChangeLine(text, state) {
   const id = F.normalizeId('M-' + im[1]);
   if (!hasMission(state, id)) return fail(`There is no mission ${id}.`);
   const rest = raw.slice(im.index + im[0].length).replace(/^\s*:?\s*/, '');
+  const restFull = full.slice(im.index + im[0].length).replace(/^\s*:?\s*/, '');
   const set = (field, value, extra) => ok([{ type: 'set', id, field, value, ...(extra || {}) }]);
 
-  if ((m = /^notes?\s*\+?\s*:\s*([\s\S]+)$/i.exec(rest))) return ok([{ type: 'note', id, text: m[1].trim() }]);
-  if ((m = /^title\s*:\s*(.+)$/i.exec(rest))) return set('title', m[1].trim());
+  if ((m = /^notes?\s*\+?\s*:\s*([\s\S]+)$/i.exec(restFull))) return ok([{ type: 'note', id, text: m[1].trim() }]);
+  if ((m = /^title\s*:\s*(.+)$/i.exec(restFull))) return set('title', m[1].trim());
   if ((m = /^waiting(?:\s+(?:on|for))?\s*:\s*(.*)$/i.exec(rest)) || (m = /^waiting\s+(?:on|for)\s+(.+)$/i.exec(rest))) return set('waiting', noneToEmpty(m[1]));
   if ((m = /^partners?\s*:\s*(.*)$/i.exec(rest))) return set('partners', noneToEmpty(m[1]));
   if ((m = /^(?:due(?:\s+date)?|deadline)\s*:?\s*(.*)$/i.exec(rest))) {

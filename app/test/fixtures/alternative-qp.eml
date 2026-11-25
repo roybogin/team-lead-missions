@@ -1,0 +1,40 @@
+Message-ID: <alt-qp@example.org>
+Date: Thu, 19 Nov 2026 12:00:00 +0000 (UTC)
+From: "Finance, Team" <finance@example.org>
+To: lead@example.org
+Subject: Device budget for Q1
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="outer-1"
+
+This is a multi-part message in MIME format.
+
+--outer-1
+Content-Type: multipart/alternative;
+	boundary="inner-2"
+
+--inner-2
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Hello,
+
+The device budget for Q1 is 12=C2=A0000 =E2=82=AC. That=E2=80=99s the fin=
+al number for this quarter, and it includes the docking stations.
+
+Regards,
+Finance
+--inner-2
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><p>Hello,</p><p>HTML version that should not be used.</p></bod=
+y></html>
+--inner-2--
+
+--outer-1
+Content-Type: application/pdf; name="budget.pdf"
+Content-Disposition: attachment; filename="budget.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKJcfsj6IKdGhpcyBpcyBub3QgYSByZWFsIHBkZgo=
+--outer-1--

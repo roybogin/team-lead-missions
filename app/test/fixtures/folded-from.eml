@@ -1,0 +1,13 @@
+Message-ID: <folded@example.org>
+Date: Mon, 23 Nov 2026 13:05:00 +0100
+From: =?windows-1255?Q?=E3=F0=E4_=EB=E4=EF?=
+ =?iso-8859-1?Q?_=28Caf=E9_team=29?=
+	<dana.cohen@example.org>
+To: lead@example.org
+Subject: =?iso-8859-8?B?+vf26eEg+OHy5e8=?=
+	=?windows-1252?Q?_=96_draft?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=windows-1255
+Content-Transfer-Encoding: quoted-printable
+
+=F9=EC=E5=ED, this line mixes Hebrew in windows-1255 with English.

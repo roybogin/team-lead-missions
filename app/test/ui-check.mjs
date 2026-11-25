@@ -3,6 +3,8 @@
 //   node app/test/ui-check.mjs        (needs Node 22 and /usr/bin/google-chrome, or CHROME=<path>)
 // Drags use real pointer input (Input.dispatchMouseEvent, with Input.setInterceptDrags and
 // Input.dispatchDragEvent to carry the drag across, which headless Chrome needs).
+// Mail files are dropped with Input.dispatchDragEvent carrying file paths (DragData.files), so
+// Chrome builds the File objects itself, as it does for a drop from Explorer.
 
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -10,6 +12,7 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../server.mjs';
+import { buildMsg } from './cfb.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..', '..');
@@ -48,7 +51,7 @@ class Cdp {
 // ---------- state shared by the checks ----------
 const results = [];
 const problems = [];       // page exceptions and console errors
-let refusals = 0, cdp, dataDir, shotDir, shotN = 0, base;
+let refusals = 0, mailRefusals = 0, cdp, dataDir, dropDir, shotDir, shotN = 0, base;
 
 const disk = {
   read: (rel) => fs.readFile(path.join(dataDir, ...rel.split('/')), 'utf8'),
@@ -146,7 +149,22 @@ async function dragTo(fromSel, toPoint) {
   await cdp.send('Input.setInterceptDrags', { enabled: false });
   dragMode.real++;
 }
-const dragMode = { real: 0 };
+const dragMode = { real: 0, files: 0 };
+
+// A drop of files from outside the page (Explorer or Outlook): dragEnter, dragOver, then an
+// optional look at the highlight, then drop.
+async function dropFiles(names, toPoint, whileOver) {
+  const to = await toPoint();
+  const data = { items: [], files: names.map((n) => path.join(dropDir, n)), dragOperationsMask: 1 };
+  const d = (type, x, y) => cdp.send('Input.dispatchDragEvent', { type, x, y, data });
+  await d('dragEnter', to.x - 20, to.y - 20);
+  await d('dragOver', to.x - 10, to.y - 10);
+  await d('dragOver', to.x, to.y);
+  if (whileOver) await whileOver();
+  await d('drop', to.x, to.y);
+  dragMode.files++;
+}
+const hintText = () => ev(`document.getElementById('drophint').hidden ? '' : document.getElementById('drophint').textContent`);
 // A point just below the last card of a cell, or in the upper part of a given card.
 const belowLast = (cellSel) => async () => {
   const c = await need(cellSel);
@@ -428,9 +446,86 @@ check('16 markup in notes and titles is shown as text', async () => {
   await click('[data-back]');
 });
 
+check('18 a mail file dropped on a card is attached to that mission', async () => {
+  must(!(await disk.exists('missions/M-006/mails')), 'M-006 has mails already');
+  await dropFiles(['Printer queue.eml'], centre('.card[data-id="M-006"]'), async () => {
+    const over = await ev(`({card: document.querySelector('.card[data-id="M-006"]').classList.contains('fileover'), zone: document.getElementById('maildrop').classList.contains('fileover')})`);
+    const h = await hintText();
+    must(over.card && !over.zone, 'highlight while over the card: ' + JSON.stringify(over));
+    must(/attach the mail to M-006/.test(h), 'hint while over the card: ' + h);
+    await shot('file-over-card');
+  });
+  await waitDisk(async () => (await disk.list('missions/M-006/mails')).length === 2, 4000, 'the original and the mail file of M-006');
+  const names = (await disk.list('missions/M-006/mails')).sort();
+  must(names.join('|') === '2026-11-17-printer-queue-on-floor-3.md|Printer queue.eml', 'files: ' + names.join('|'));
+  const md = await disk.read('missions/M-006/mails/2026-11-17-printer-queue-on-floor-3.md');
+  must(/^from: Dana Example <dana@example\.org>$/m.test(md) && /^file: Printer queue\.eml$/m.test(md) && md.includes('stuck again'), 'mail file: ' + md);
+  await waitFor(`/Mail attached to M-006/.test(document.getElementById('msg').textContent)`, 3000, 'the attached message');
+  must(await ev(`!document.getElementById('boardview').hidden && !document.querySelector('.fileover') && document.getElementById('drophint').hidden`), 'the board is not back to normal after the drop');
+  await shot('file-dropped-on-card');
+});
+
+check('19 a .msg dropped on a mission page is attached to it', async () => {
+  await click('.card[data-id="M-012"]');
+  await waitFor(`!document.getElementById('pageview').hidden && location.hash === '#M-012'`);
+  const before = await ev(`document.querySelectorAll('.item[data-mail]').length`);
+  await dropFiles(['Laptop order.msg'], centre('.page .sheet'), async () => {
+    must(await ev(`document.getElementById('pageview').classList.contains('fileover')`), 'the page is not highlighted');
+    must(/attach the mail to M-012/.test(await hintText()), 'hint on the page');
+    await shot('file-over-page');
+  });
+  await waitFor(`document.querySelectorAll('.item[data-mail]').length === ${before + 1}`, 4000, 'one more mail on the page');
+  must(await disk.exists('missions/M-012/mails/Laptop order.msg'), 'the .msg is not in M-012/mails');
+  must(await disk.exists('missions/M-012/mails/2026-11-20-laptop-order-for-noa.md'), 'the mail file is not in M-012/mails');
+  const link = await ev(`[...document.querySelectorAll('.item[data-mail] a')].map((a) => a.getAttribute('href')).find((h) => h.endsWith('.msg'))`);
+  must(link === '/files/M-012/mails/Laptop%20order.msg', 'link to the original: ' + link);
+  must(await ev(`document.querySelector('.item[data-mail] .sub').textContent.length > 0`), 'no sender line');
+  await shot('file-dropped-on-page');
+  await click('[data-back]');
+  await waitFor(`!document.getElementById('boardview').hidden`);
+});
+
+check('20 two files dropped on the new-mission zone start one mission with both mails', async () => {
+  must(!(await disk.exists('missions/M-017')), 'M-017 exists already');
+  await ev(`window.__saving = []; new MutationObserver(() => { const h = document.getElementById('drophint'); if (h.classList.contains('saving')) window.__saving.push(h.textContent); }).observe(document.getElementById('drophint'), {childList: true, attributes: true, characterData: true, subtree: true}); true`);
+  await dropFiles(['Laptop order.msg', 'Printer queue.eml'], centre('#maildrop'), async () => {
+    must(await ev(`document.getElementById('maildrop').classList.contains('fileover') && document.body.classList.contains('filedrag')`), 'the zone is not highlighted');
+    must(/start a new mission/.test(await hintText()), 'hint over the zone');
+    await shot('files-over-zone');
+  });
+  await waitFor(`location.hash === '#M-017' && !document.getElementById('pageview').hidden && document.querySelectorAll('.item[data-mail]').length === 2`, 6000, 'the M-017 page with two mails');
+  const saving = await ev(`window.__saving`);
+  must(saving.includes('Saving 1 of 2: Laptop order.msg…') && saving.includes('Saving 2 of 2: Printer queue.eml…'), 'saving states: ' + JSON.stringify(saving));
+  const text = await disk.mission('M-017');
+  must(headerValue(text, 'title') === 'Laptop order for Noa' && headerValue(text, 'status') === 'start' && headerValue(text, 'length') === 'short', 'M-017 header: ' + text.slice(0, 160));
+  const files = (await disk.list('missions/M-017/mails')).sort();
+  must(files.length === 4 && files.includes('Laptop order.msg') && files.includes('Printer queue.eml'), 'M-017 mails: ' + files.join('|'));
+  must((await disk.order()).slice(-1)[0] === 'M-017', 'M-017 is not last in order.txt');
+  await shot('new-mission-from-mails');
+  await click('[data-back]');
+  await waitFor(`!document.getElementById('boardview').hidden`);
+});
+
+check('21 a damaged .msg and a .pdf are refused with sentences; card drags still work after', async () => {
+  const before = await snapshot();
+  await dropFiles(['Broken.msg', 'Budget.pdf'], centre('.card[data-id="M-006"]'));
+  await waitFor(`!document.getElementById('errbar').hidden && /damaged/.test(document.getElementById('errtext').textContent)`, 4000, 'the error bar');
+  const err = await ev(`document.getElementById('errtext').textContent`);
+  must(/"Budget\.pdf" is not a mail/.test(err) && /"Broken\.msg" could not be read/.test(err), 'error text: ' + err);
+  await sleep(300);
+  must((await snapshot()) === before, 'a file changed after the refused drop');
+  await shot('file-refused');
+  await click('#errclose');
+  const id = await ev(`[...document.querySelectorAll('#board .card')].map((c) => c.dataset.id).find((x) => x !== 'M-006')`);
+  await dragTo(`.card[data-id="${id}"]`, centre('#donebar'));
+  await waitDisk(async () => headerValue(await disk.mission(id), 'status') === 'done', 4000, id + ' done after a card drag');
+  must(!(await disk.exists('missions/M-018')), 'the card drag created a mission');
+});
+
 check('17 no page exceptions or console errors', async () => {
   must(problems.length === 0, problems.join(' || '));
   must(refusals === 1, `${refusals} refused requests were logged by Chrome, expected exactly the one from check 6`);
+  must(mailRefusals === 1, `${mailRefusals} refused mail uploads were logged by Chrome, expected exactly the one from check 21`);
 });
 
 // ---------- run ----------
@@ -441,6 +536,13 @@ async function main() {
   try {
     dataDir = path.join(tmpRoot, 'data');
     await fs.cp(path.join(ROOT, 'sample-data'), dataDir, { recursive: true });
+    dropDir = path.join(tmpRoot, 'drops');
+    await fs.mkdir(dropDir);
+    const laptop = buildMsg({ subject: 'Laptop order for Noa', senderName: 'Dana Example', senderSmtp: 'dana@example.org', body: 'Please order the laptop.', submitTime: new Date(Date.UTC(2026, 10, 20, 12)) });
+    await fs.writeFile(path.join(dropDir, 'Laptop order.msg'), laptop);
+    await fs.writeFile(path.join(dropDir, 'Broken.msg'), laptop.subarray(0, 700));
+    await fs.writeFile(path.join(dropDir, 'Budget.pdf'), '%PDF-1.4 not a mail');
+    await fs.copyFile(path.join(HERE, 'fixtures', 'plain-ascii.eml'), path.join(dropDir, 'Printer queue.eml'));
     server = await startServer({ dataDir, port: 0 });
     base = server.url;
     userDir = path.join(tmpRoot, 'chrome');
@@ -466,6 +568,7 @@ async function main() {
       // Chrome logs every HTTP 400 as a console error. Check 6 provokes exactly one refused change on purpose.
       const refusal = msg.method === 'Log.entryAdded' && /status of 400/.test(msg.params.entry.text) && /\/api\/apply$/.test(msg.params.entry.url || '');
       if (refusal) refusals++;
+      else if (msg.method === 'Log.entryAdded' && /status of 400/.test(msg.params.entry.text) && /\/api\/missions\/M-\d+\/mails\?/.test(msg.params.entry.url || '')) mailRefusals++;
       else if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') problems.push('log: ' + msg.params.entry.text + ' ' + (msg.params.entry.url || ''));
     });
     for (const d of ['Page', 'Runtime', 'Log']) await cdp.send(d + '.enable');
@@ -482,7 +585,7 @@ async function main() {
       }
     }
     if (results.some((r) => !r.ok)) exitCode = 1;
-    console.log(`\n${results.filter((r) => r.ok).length} of ${results.length} checks passed; ${dragMode.real} drags used real pointer input (Input.dispatchMouseEvent + Input.dispatchDragEvent).`);
+    console.log(`\n${results.filter((r) => r.ok).length} of ${results.length} checks passed; ${dragMode.real} drags used real pointer input (Input.dispatchMouseEvent + Input.dispatchDragEvent); ${dragMode.files} file drops used Input.dispatchDragEvent with file paths.`);
   } catch (e) {
     console.log('FAIL setup: ' + (e && e.stack ? e.stack : e));
     exitCode = 1;
