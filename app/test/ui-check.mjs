@@ -51,6 +51,7 @@ class Cdp {
 // ---------- state shared by the checks ----------
 const results = [];
 const problems = [];       // page exceptions and console errors
+const opened = [];         // what the server's recording opener received
 let refusals = 0, mailRefusals = 0, cdp, dataDir, dropDir, shotDir, shotN = 0, base;
 
 const disk = {
@@ -522,6 +523,48 @@ check('21 a damaged .msg and a .pdf are refused with sentences; card drags still
   must(!(await disk.exists('missions/M-018')), 'the card drag created a mission');
 });
 
+check('22 "Open" on a link, a note path and a mail original asks the server to open exactly those', async () => {
+  await ev(`location.hash = '#M-003'`);
+  await waitFor(`!document.getElementById('pageview').hidden && document.querySelector('.page-title')`, 4000, 'the M-003 page');
+  const mission = (await (await fetch(base + 'api/state')).json()).missions.find((m) => m.id === 'M-003');
+  const linkIdx = mission.links.findIndex((l) => l.target === '\\\\share\\missions\\M-003');
+  must(linkIdx >= 0, 'sample link missing');
+  opened.length = 0;
+  // a link
+  await click(`.item[data-link="${linkIdx}"] [data-launch="link"]`);
+  await waitDisk(async () => opened.length === 1, 4000, 'the opener call for the link');
+  must(opened[0] === '\\\\share\\missions\\M-003', 'link opened ' + JSON.stringify(opened[0]));
+  // a path inside the notes
+  const notePath = await ev(`document.querySelector('.notes [data-launch="note"]').dataset.arg`);
+  must(/answers-v3\.docx$/.test(notePath), 'first note path ' + notePath);
+  await click('.notes [data-launch="note"]');
+  await waitDisk(async () => opened.length === 2, 4000, 'the opener call for the note path');
+  must(opened[1] === notePath, 'note opened ' + JSON.stringify(opened[1]));
+  // a mail original: Open in mail program sits beside the download link
+  const beside = await ev(`(() => { const b = document.querySelector('.item[data-mail] [data-launch="mail"]'); return b ? b.previousElementSibling.getAttribute('href') + '|' + b.textContent : null; })()`);
+  must(beside === '/files/M-003/mails/2026-11-09-questionnaire.eml|Open in mail program', 'mail button ' + beside);
+  await click('.item[data-mail] [data-launch="mail"]');
+  await waitDisk(async () => opened.length === 3, 4000, 'the opener call for the mail');
+  must(opened[2] === path.join(dataDir, 'missions', 'M-003', 'mails', '2026-11-09-questionnaire.eml'), 'mail opened ' + JSON.stringify(opened[2]));
+  const copies = await ev(`document.querySelectorAll('.item[data-link] .path button[data-copy], .notes .path button[data-copy]').length`);
+  must(copies >= 2, 'Copy path buttons are gone');
+  must(await ev(`document.getElementById('errbar').hidden`), 'the error bar showed after a good open');
+  await shot('open-buttons');
+});
+
+check('23 a link to a .bat shows Copy path but no Open button', async () => {
+  await click('[data-add="link"]');
+  await typeInto('#it-name', 'Batch');
+  await typeInto('#it-target', 'C:\\tools\\run.BAT.');
+  await click('[data-save-item]');
+  await waitFor(`[...document.querySelectorAll('.item[data-link]')].some((i) => i.textContent.includes('run.BAT'))`, 4000, 'the .bat link');
+  const info = await ev(`(() => { const i = [...document.querySelectorAll('.item[data-link]')].find((x) => x.textContent.includes('run.BAT')); return { copy: i.querySelectorAll('[data-copy]').length, open: i.querySelectorAll('[data-launch]').length }; })()`);
+  must(info.copy === 1 && info.open === 0, 'bat link buttons ' + JSON.stringify(info));
+  const other = await ev(`[...document.querySelectorAll('.item[data-link]')].filter((i) => i.querySelector('.path') && i.querySelector('[data-launch]')).length`);
+  must(other >= 2, 'the other path links lost their Open button');
+  must(opened.length === 3, 'the opener was called again: ' + opened.length);
+});
+
 check('17 no page exceptions or console errors', async () => {
   must(problems.length === 0, problems.join(' || '));
   must(refusals === 1, `${refusals} refused requests were logged by Chrome, expected exactly the one from check 6`);
@@ -543,7 +586,7 @@ async function main() {
     await fs.writeFile(path.join(dropDir, 'Broken.msg'), laptop.subarray(0, 700));
     await fs.writeFile(path.join(dropDir, 'Budget.pdf'), '%PDF-1.4 not a mail');
     await fs.copyFile(path.join(HERE, 'fixtures', 'plain-ascii.eml'), path.join(dropDir, 'Printer queue.eml'));
-    server = await startServer({ dataDir, port: 0 });
+    server = await startServer({ dataDir, port: 0, opener: async (p) => { opened.push(p); } });
     base = server.url;
     userDir = path.join(tmpRoot, 'chrome');
     chrome = spawn(CHROME, ['--headless=new', '--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${userDir}`, '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--window-size=1400,1000', 'about:blank'], { stdio: 'ignore' });

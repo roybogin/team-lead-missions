@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import cp from 'node:child_process';
 import { readState, readLog, applyChanges, undoLast, attachMail, resolveDataDir } from './lib/store.mjs';
 import { parseChangeText } from './lib/changes.mjs';
 import { ID_PATTERN } from './lib/format.mjs';
@@ -118,6 +119,75 @@ async function readJson(req) {
   return body;
 }
 
+// ---- opening files with the system's default program ----
+
+// Never opened from the board: programs, scripts, shortcuts and installers.
+const BLOCKED_EXTENSIONS = new Set(['exe', 'com', 'bat', 'cmd', 'ps1', 'psm1', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'msi', 'msp', 'scr', 'lnk', 'hta', 'cpl', 'jar', 'reg', 'pif', 'url', 'dll', 'sys', 'application', 'gadget', 'appref-ms']);
+const BLOCKED_MESSAGE = 'This kind of file is not opened from the board; copy the path and open it yourself.';
+const STAT_WAIT_MS = 2000;
+
+// The extension Windows would see: the last name in the path, without trailing dots and spaces, lower case.
+function blockedExtension(target) {
+  const parts = String(target).split(/[\\/]+/).filter((p) => p !== '');
+  const last = (parts[parts.length - 1] || '').replace(/[. ]+$/, '');
+  const dot = last.lastIndexOf('.');
+  return dot < 0 ? '' : last.slice(dot + 1).toLowerCase();
+}
+const isUnc = (t) => /^\\\\[^\\/]/.test(t);
+const isDrivePath = (t) => /^[A-Za-z]:\\/.test(t);
+
+// Returns a sentence when the board must not open this target, else null.
+function refuseTarget(target, platform) {
+  if (typeof target !== 'string' || !target) return 'There is no path to open.';
+  if (/^https?:/i.test(target)) return 'Web links open in the browser; the board does not open them here.';
+  if (/[\u0000-\u001f\u007f]/.test(target)) return 'That path contains characters that cannot be opened from the board.';
+  let ok = false;
+  if (isUnc(target)) {
+    const m = /^\\\\([^\\/]+)\\([^\\/]+)/.exec(target);
+    ok = !!m && m[1] !== '.' && m[1] !== '?';
+  } else if (isDrivePath(target)) ok = true;
+  else if (platform !== 'win32' && target.startsWith('/')) ok = true;
+  if (!ok) return 'Only a full path such as \\\\server\\share\\file or C:\\folder\\file can be opened from the board.';
+  if (target.slice(isDrivePath(target) ? 2 : 0).includes(':')) return 'That path contains a ":" after the drive letter and cannot be opened from the board.';
+  if (BLOCKED_EXTENSIONS.has(blockedExtension(target))) return BLOCKED_MESSAGE;
+  return null;
+}
+
+// True when `target` appears in `notes` as a whole path, not as a piece of a longer one.
+function inNotes(notes, target) {
+  const before = (c) => c === undefined || /[\s(\[<"'`,;:]/.test(c);
+  const after = (c, next) => c === undefined || /[\s,;:!?)\]"'`<>]/.test(c) || (c === '.' && (next === undefined || /\s/.test(next)));
+  let from = 0;
+  for (;;) {
+    const i = notes.indexOf(target, from);
+    if (i < 0) return false;
+    const end = i + target.length;
+    if (before(notes[i - 1]) && after(notes[end], notes[end + 1])) return true;
+    from = i + 1;
+  }
+}
+
+// The real opener. `spawn` and `platform` can be replaced by tests. No shell, one argument.
+export function makeOpener({ spawn, platform = process.platform } = {}) {
+  return (target) => new Promise((resolve, reject) => {
+    const [command, args] = platform === 'win32' ? ['explorer.exe', [target]] : platform === 'darwin' ? ['open', [target]] : ['xdg-open', [target]];
+    let child;
+    try {
+      child = (spawn || cp.spawn)(command, args, { shell: false, detached: true, stdio: 'ignore' });
+    } catch (e) { reject(e); return; }
+    child.once('error', reject);
+    child.once('spawn', () => resolve());
+    child.unref();
+  });
+}
+
+// Does a local path exist? Answers 'unknown' when the disk takes too long, so the open goes ahead.
+async function pathState(p) {
+  const wait = new Promise((resolve) => { setTimeout(() => resolve('unknown'), STAT_WAIT_MS).unref(); });
+  const look = fsp.stat(p).then(() => 'yes', (e) => (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? 'no' : 'unknown'));
+  return Promise.race([look, wait]);
+}
+
 // ---- watching the data folder ----
 
 async function folderSignature(dir) {
@@ -170,7 +240,7 @@ function watchFolder(dir, onChange) {
 
 // ---- the server ----
 
-export async function startServer({ dataDir, port = 4173, host = HOST } = {}) {
+export async function startServer({ dataDir, port = 4173, host = HOST, opener = makeOpener(), platform = process.platform } = {}) {
   void host; // always 127.0.0.1: the parameter exists so callers need not care
   const dir = resolveDataDir(dataDir);
   let st = null;
@@ -210,6 +280,47 @@ export async function startServer({ dataDir, port = 4173, host = HOST } = {}) {
     return sendJson(res, 200, { ok: true, lines: r.lines, created: r.created || [], ...mail, state: await stateBody() });
   };
 
+  const rawPathOf = (req) => (req.url || '/').split('?')[0].split('#')[0];
+
+  // What the board asked to open, looked up in the mission's current data. Returns {path} or {error}.
+  async function openTarget(body) {
+    const kinds = ['link', 'mail', 'note'].filter((k) => body[k] !== undefined);
+    if (typeof body.id !== 'string' || kinds.length !== 1) return { error: 'Send {"id":"M-003"} with exactly one of "link" (a number), "mail" (a file name) or "note" (a path from the notes).' };
+    const id = body.id;
+    const m = ID_PATTERN.test(id) ? (await readState(dir)).missions.find((x) => x.id === id) : null;
+    if (!m) return { error: 'There is no mission ' + id.slice(0, 40).replace(/[^\w. -]/g, '?') + '.' };
+    const kind = kinds[0];
+    let target;
+    if (kind === 'link') {
+      const i = body.link;
+      if (!Number.isInteger(i) || i < 0 || i >= m.links.length) return { error: 'Mission ' + id + ' has no link number ' + (Number.isInteger(i) ? i : '?') + '.' };
+      target = m.links[i].target;
+    } else if (kind === 'note') {
+      if (typeof body.note !== 'string' || !body.note || !inNotes(m.notes || '', body.note)) return { error: 'That path is not in the notes of ' + id + '.' };
+      target = body.note;
+    } else {
+      const name = body.mail;
+      if (typeof name !== 'string' || !name || !m.mails.some((x) => x.file === name)) return { error: 'Mission ' + id + ' has no mail file with that name.' };
+      let clean;
+      try { clean = cleanSegment(encodeURIComponent(name)); } catch { return { error: 'That mail file name is not allowed.' }; }
+      if (clean !== name) return { error: 'That mail file name is not allowed.' };
+      const mailsDir = path.join(dir, 'missions', id, 'mails');
+      const abs = path.join(mailsDir, name);
+      if (BLOCKED_EXTENSIONS.has(blockedExtension(name))) return { error: BLOCKED_MESSAGE };
+      let real = null;
+      try { real = await realInside(mailsDir, abs); if (real && !(await fsp.stat(real)).isFile()) real = null; } catch { real = null; }
+      if (!real) return { error: 'The original of that mail is not in the mission folder any more.' };
+      return { path: abs };
+    }
+    const why = refuseTarget(target, platform);
+    if (why) return { error: why };
+    // Only paths of this machine are looked at, and never a network share (a slow share must not hold the request).
+    if (!isUnc(target) && (platform === 'win32' ? isDrivePath(target) : target.startsWith('/'))) {
+      if ((await pathState(target)) === 'no') return { error: 'That file or folder does not exist: ' + target };
+    }
+    return { path: target };
+  }
+
   async function handle(req, res) {
     const ownPort = server.address().port;
     const hosts = [`localhost:${ownPort}`, `127.0.0.1:${ownPort}`];
@@ -217,6 +328,7 @@ export async function startServer({ dataDir, port = 4173, host = HOST } = {}) {
     const method = req.method;
     if (method === 'POST') {
       const origin = req.headers.origin;
+      if (rawPathOf(req) === '/api/open' && origin === undefined) throw new HttpError(403, 'This request must come from the board page; it carries no Origin.');
       if (origin !== undefined && !hosts.map((h) => `http://${h}`).includes(String(origin).toLowerCase())) throw new HttpError(403, 'Requests from other sites are refused.');
     }
 
@@ -246,6 +358,14 @@ export async function startServer({ dataDir, port = 4173, host = HOST } = {}) {
         }
         return answer(res, await applyChanges(dir, changes, { by: 'board' }));
       });
+    }
+    if (rawPath === '/api/open') {
+      if (method !== 'POST') throw new HttpError(405, 'Use POST for this address.');
+      const body = await readJson(req);
+      const found = await openTarget(body);
+      if (found.error) return sendError(res, 400, scrub(found.error));
+      try { await opener(found.path); } catch { return sendError(res, 400, 'The system could not open that file or folder.'); }
+      return sendJson(res, 200, { ok: true, opened: found.path });
     }
     // A dropped mail file, sent as its raw bytes: attach it to a mission, or start a new mission with it.
     const mailRoute = /^\/api\/missions\/([^/]+)\/mails$/.exec(rawPath);

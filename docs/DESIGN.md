@@ -192,6 +192,7 @@ node app/missions.mjs [--data <dir>] check
 | `GET /api/events` | Server-sent events; sends `changed` when anything under the data folder changes on disk, so edits made by an agent show up without a reload. |
 | `GET /files/<id>/mails/<name>` | Serves an original mail file. |
 | `POST /api/missions/<id>/mails?name=<file>` | Attaches a dropped `.msg` or `.eml` to a mission. Raw `application/octet-stream` body, 25 MB limit. Returns `{ok, lines, id, mail, file, state}`. |
+| `POST /api/open` | Opens a file with the system's default program, as a double-click would. Body is `{id, link:<index>}`, `{id, mail:<file name>}` or `{id, note:<path in the notes>}`; the server looks the target up in the mission and never accepts a bare path. Requires an `Origin` header equal to the server's own. Only absolute paths; program and script extensions are refused; opened with `explorer.exe` (Windows), `xdg-open` or `open`, as one argument, never through a shell. |
 | `POST /api/mails/new?name=<file>` | Creates a mission from a dropped mail (status `start`, length `short`, title = subject) with the mail attached. |
 
 A wrong method on a known route is a 405. `POST /api/undo` needs no body.
@@ -228,4 +229,4 @@ The prototype, ported:
 
 ## Later
 
-Opening file links and mail originals from the board, a guard against two edits of the same notes, a decision on protecting the data folder, import of the existing OneNote page. See [TODO.md](TODO.md).
+A guard against two edits of the same notes, a decision on protecting the data folder, import of the existing OneNote page. See [TODO.md](TODO.md).

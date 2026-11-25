@@ -74,33 +74,52 @@
 
   /* ---- text from missions: escaped before it becomes HTML ---- */
   const TOKEN = /(https?:\/\/[^\s<>"]+|\\\\[^\s<>"]+|\b[A-Za-z]:\\[^\s<>"]+)/g;
-  function pathHtml(p) {
-    return '<span class="path"><code>' + esc(p) + '</code><button type="button" class="copy" data-copy="' + esc(p) + '">Copy path</button></span>';
+  // Mirrors the server's refusals so "Open" is only offered where it can work; the server decides in the end.
+  const NO_OPEN = ['exe', 'com', 'bat', 'cmd', 'ps1', 'psm1', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'msi', 'msp', 'scr', 'lnk', 'hta', 'cpl', 'jar', 'reg', 'pif', 'url', 'dll', 'sys', 'application', 'gadget', 'appref-ms'];
+  function extOf(p) {
+    const parts = String(p).split(/[\\/]+/).filter(Boolean);
+    const last = (parts[parts.length - 1] || '').replace(/[. ]+$/, '');
+    const dot = last.lastIndexOf('.');
+    return dot < 0 ? '' : last.slice(dot + 1).toLowerCase();
   }
-  function targetHtml(t) {
+  function canOpen(p) {
+    if (/[\u0000-\u001f\u007f]/.test(p)) return false;
+    const drive = /^[A-Za-z]:\\/.test(p);
+    if (!(drive || /^\\\\[^\\\/.?][^\\\/]*\\[^\\\/]/.test(p) || p.charAt(0) === '/')) return false;
+    if (p.slice(drive ? 2 : 0).indexOf(':') >= 0) return false;
+    return NO_OPEN.indexOf(extOf(p)) < 0;
+  }
+  // `where` is {kind:'link', index} or {kind:'note'} for a path the server can look up; none for any other text.
+  function pathHtml(p, where) {
+    const open = where && canOpen(p)
+      ? '<button type="button" class="copy" data-launch="' + where.kind + '" data-arg="' + esc(where.kind === 'link' ? String(where.index) : p) + '">Open</button>' : '';
+    return '<span class="path"><code>' + esc(p) + '</code><button type="button" class="copy" data-copy="' + esc(p) + '">Copy path</button>' + open + '</span>';
+  }
+  function targetHtml(t, where) {
     if (/^https?:\/\//i.test(t)) return '<a href="' + esc(t) + '" target="_blank" rel="noopener">' + esc(t) + '</a>';
-    return pathHtml(t);
+    return pathHtml(t, where);
   }
-  function inline(text) {
+  function inline(text, where) {
     let out = '', last = 0, m;
     TOKEN.lastIndex = 0;
     while ((m = TOKEN.exec(text))) {
       let tok = m[0], tail = '';
       const t = /[.,;:!?)\]]+$/.exec(tok);
       if (t) { tail = t[0]; tok = tok.slice(0, -tail.length); }
-      out += esc(text.slice(last, m.index)) + (tok ? targetHtml(tok) : '') + esc(tail);
+      out += esc(text.slice(last, m.index)) + (tok ? targetHtml(tok, where) : '') + esc(tail);
       last = m.index + m[0].length;
     }
     return out + esc(text.slice(last));
   }
+  const NOTE = { kind: 'note' };
   function rich(text) {
     let out = '', list = false;
     String(text || '').split(/\r?\n/).forEach((raw) => {
       const bullet = raw.match(/^\s*[-*]\s+(.*)$/), head = raw.match(/^#{1,3}\s+(.*)$/);
-      if (bullet) { if (!list) { out += '<ul>'; list = true; } out += '<li>' + inline(bullet[1]) + '</li>'; return; }
+      if (bullet) { if (!list) { out += '<ul>'; list = true; } out += '<li>' + inline(bullet[1], NOTE) + '</li>'; return; }
       if (list) { out += '</ul>'; list = false; }
-      if (head) out += '<h3>' + inline(head[1]) + '</h3>';
-      else if (raw.trim()) out += '<p>' + inline(raw) + '</p>';
+      if (head) out += '<h3>' + inline(head[1], NOTE) + '</h3>';
+      else if (raw.trim()) out += '<p>' + inline(raw, NOTE) + '</p>';
     });
     if (list) out += '</ul>';
     return out || '<p class="empty">No notes yet. Press Edit to write context, decisions, and anything you need to remember.</p>';
@@ -280,7 +299,7 @@
     const id = pageId, m = M[id], open = openIds();
     const opt = (list, cur) => list.map((x) => '<option value="' + x.key + '"' + (x.key === cur ? ' selected' : '') + '>' + x.label + '</option>').join('');
     const mails = (m.mails || []).map((ml) => {
-      const title = ml.file ? '<a href="/files/' + encodeURIComponent(id) + '/mails/' + encodeURIComponent(ml.file) + '">' + esc(ml.subject || ml.file) + '</a>' : esc(ml.subject || ml.name);
+      const title = ml.file ? '<a href="/files/' + encodeURIComponent(id) + '/mails/' + encodeURIComponent(ml.file) + '">' + esc(ml.subject || ml.file) + '</a>' + (NO_OPEN.indexOf(extOf(ml.file)) < 0 ? ' <button type="button" class="copy" data-launch="mail" data-arg="' + esc(ml.file) + '">Open in mail program</button>' : '') : esc(ml.subject || ml.name);
       const sub = ['Mail', ml.from ? 'from ' + esc(ml.from) : '', ml.date ? esc(fmt(ml.date)) : ''].filter(Boolean).join(', ');
       return '<div class="item" data-mail="' + esc(ml.name) + '"><div><div class="what">' + title + '</div><div class="sub">' + sub + '</div></div>' +
         '<button type="button" class="x" data-rm-mail="' + esc(ml.name) + '" aria-label="Remove mail">×</button>' +
@@ -289,7 +308,7 @@
     const links = (m.links || []).map((l, i) => {
       const web = /^https?:\/\//i.test(l.target);
       const what = web ? '<a href="' + esc(l.target) + '" target="_blank" rel="noopener">' + esc(l.name || l.target) + '</a>' : esc(l.name || l.target);
-      const sub = web ? 'Link' : 'Link, ' + pathHtml(l.target);
+      const sub = web ? 'Link' : 'Link, ' + pathHtml(l.target, { kind: 'link', index: i });
       return '<div class="item" data-link="' + i + '"><div><div class="what">' + what + '</div><div class="sub">' + sub + '</div></div>' +
         '<button type="button" class="x" data-rm-link="' + i + '" aria-label="Remove link">×</button></div>';
     }).join('');
@@ -526,6 +545,19 @@
     });
   }
 
+  /* ---- opening with the system's program ---- */
+  function launchTarget(btn) {
+    if (!pageId || btn.disabled) return;
+    const kind = btn.dataset.launch, arg = btn.dataset.arg;
+    const body = { id: pageId };
+    body[kind] = kind === 'link' ? Number(arg) : arg;
+    btn.disabled = true;
+    post('/api/open', body).then((r) => {
+      btn.disabled = false;
+      if (r.ok) { clearError(); const old = btn.textContent; btn.textContent = 'Opening…'; setTimeout(() => { btn.textContent = old; }, 1500); } else showError(r.error || 'The file could not be opened.');
+    });
+  }
+
   /* ---- clicks ---- */
   function copyText(text, btn) {
     const done = () => { const old = btn.textContent; btn.textContent = 'Copied'; setTimeout(() => { btn.textContent = old; }, 1500); };
@@ -545,6 +577,8 @@
     if (!t.closest) return;
     const copy = t.closest('[data-copy]');
     if (copy) { copyText(copy.dataset.copy, copy); return; }
+    const launch = t.closest('[data-launch]');
+    if (launch) { launchTarget(launch); return; }
     if (t.closest('#errclose')) { clearError(); return; }
     const sw = t.closest('.switch button');
     if (sw) { view = sw.dataset.view; store.set('view', view); render(); return; }
