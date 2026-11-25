@@ -565,9 +565,118 @@ check('23 a link to a .bat shows Copy path but no Open button', async () => {
   must(opened.length === 3, 'the opener was called again: ' + opened.length);
 });
 
+// ---------- notes guard (checks 24-28 run on M-007) ----------
+let conflictRefusals = 0;
+const agentNote = (text) => new Promise((resolve, reject) => execFile(process.execPath, [path.join(ROOT, 'app', 'missions.mjs'), '--data', dataDir, 'apply', 'M-007 note: ' + text, '--by', 'glm'], (e, so, se) => (e ? reject(new Error(se || e.message)) : resolve())));
+async function openNotesEditor(typed) {
+  if (!(await ev(`document.getElementById('pageview').hidden`)) && !(await ev(`!!document.querySelector('.page-top .id') && document.querySelector('.page-top .id').textContent === 'M-007'`))) { await click('[data-back]'); await waitFor(`document.getElementById('pageview').hidden`); }
+  if (await ev(`document.getElementById('pageview').hidden`)) { await click('.card[data-id="M-007"]'); await waitFor(`!document.getElementById('pageview').hidden`); }
+  await click('[data-edit-notes]');
+  await waitFor(`document.getElementById('notes-edit')`);
+  await ev(`(() => { const t = document.getElementById('notes-edit'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); })()`);
+  await cdp.send('Input.insertText', { text: typed });
+}
+// Editor open with typed text, an agent line appended, the notice shown, save pressed: the choice is on the page.
+async function makeConflict(typed, agentLine) {
+  await openNotesEditor(typed);
+  await agentNote(agentLine);
+  await waitFor(`(() => { const n = document.getElementById('notes-notice'); return n && !n.hidden; })()`, 4000, 'the notice above the editor');
+  conflictRefusals++;
+  await click('[data-edit-notes]');
+  await waitFor(`document.getElementById('notes-conflict')`, 4000, 'the choice between the two texts');
+}
+const notesOf = async (id) => splitDoc(await disk.mission(id)).notes;
+
+check('24 notes guard: notice while editing, refused save shows both texts and three buttons', async () => {
+  const before = await notesOf('M-007');
+  await openNotesEditor('\nPerson text A.\n');
+  const hiddenAtFirst = await ev(`document.getElementById('notes-notice').hidden`);
+  must(hiddenAtFirst, 'the notice shows before anything changed');
+  await agentNote('Agent line A');
+  await waitFor(`(() => { const n = document.getElementById('notes-notice'); return n && !n.hidden && n.textContent.includes('changed elsewhere'); })()`, 4000, 'the notice');
+  must((await ev(`document.getElementById('notes-edit').value`)).includes('Person text A.'), 'typed text was lost when the notice appeared');
+  must((await notesOf('M-007')) === before + 'Agent line A\n', 'the agent line is not on disk');
+  conflictRefusals++;
+  await click('[data-edit-notes]');
+  await waitFor(`document.getElementById('notes-conflict')`, 4000, 'the choice');
+  const info = await ev(`({mine: document.getElementById('notes-mine').value, theirs: document.getElementById('notes-theirs').value, theirsRO: document.getElementById('notes-theirs').readOnly, buttons: [...document.querySelectorAll('#notes-conflict .btn')].map((b) => b.textContent), text: document.getElementById('notes-conflict').textContent})`);
+  must(info.mine.includes('Person text A.'), 'their text is missing');
+  must(info.theirs.includes('Agent line A') && !info.theirs.includes('Person text A.') && info.theirsRO, 'the current text is wrong or editable');
+  must(info.buttons.join('|') === 'Keep mine|Keep the other|Put the other below mine', 'buttons: ' + info.buttons.join('|'));
+  must(/changed elsewhere/.test(info.text), 'no sentence about the change');
+  const after = await notesOf('M-007');
+  must(after.includes('Agent line A') && !after.includes('Person text A.'), 'the file does not hold just the agent version');
+  await shot('notes-conflict');
+});
+
+check('25 "Put the other below mine" then save: person text, then the agent line, once', async () => {
+  await click('[data-put-below]');
+  await waitFor(`document.getElementById('notes-edit')`);
+  const v = await ev(`document.getElementById('notes-edit').value`);
+  must(v.indexOf('Person text A.') >= 0 && v.indexOf('Person text A.') < v.indexOf('Agent line A'), 'order wrong in the editor: ' + v);
+  await click('[data-edit-notes]');
+  await waitDisk(async () => !(await ev(`!!document.getElementById('notes-edit')`)), 4000, 'the editor closed');
+  const n = await notesOf('M-007');
+  const before = n.split('Agent line A').length - 1;
+  must(before === 1, 'the agent line appears ' + before + ' times');
+  must(n.indexOf('Person text A.') < n.indexOf('Agent line A') && n.endsWith('Agent line A\n'), 'person text does not come first: ' + n);
+  await click('[data-back]');
+  await waitFor(`document.getElementById('pageview').hidden`);
+});
+
+check('26 "Keep mine": the file holds only the person text', async () => {
+  await makeConflict('\nPerson text C.\n', 'Agent line C');
+  await click('[data-keep-mine]');
+  await waitDisk(async () => (await notesOf('M-007')).includes('Person text C.'), 4000, 'the person text');
+  const n = await notesOf('M-007');
+  must(!n.includes('Agent line C'), 'the agent line is still there');
+  await waitFor(`!document.getElementById('notes-edit') && !document.getElementById('notes-conflict')`);
+  await click('[data-back]');
+  await waitFor(`document.getElementById('pageview').hidden`);
+});
+
+check('27 "Keep the other": the file is unchanged and the page shows the agent version', async () => {
+  await makeConflict('\nPerson text D.\n', 'Agent line D');
+  const before = await snapshot();
+  await click('[data-keep-other]');
+  await waitFor(`!document.getElementById('notes-conflict') && document.querySelector('.notes') && document.querySelector('.notes').textContent.includes('Agent line D')`, 4000, 'the agent version');
+  must(!(await ev(`document.querySelector('.notes').textContent`)).includes('Person text D.'), 'their text is on the page');
+  must((await snapshot()) === before, 'files changed');
+  await click('[data-back]');
+  await waitFor(`document.getElementById('pageview').hidden`);
+});
+
+check('28 Back to board: with a conflict it stays and shows the choice; without it saves and leaves', async () => {
+  await makeConflict('\nPerson text E.\n', 'Agent line E');
+  await click('[data-back]');
+  await sleep(300);
+  must(await ev(`!document.getElementById('pageview').hidden && !!document.getElementById('notes-conflict') && document.getElementById('notes-mine').value.includes('Person text E.')`), 'left the page or lost the choice');
+  await click('[data-keep-other]');
+  await waitFor(`!document.getElementById('notes-conflict')`);
+  // unsaved text, agent writes in the meantime, Back: refused, stays with the choice
+  await openNotesEditor('\nPerson text F.\n');
+  await agentNote('Agent line F');
+  await sleep(500);
+  conflictRefusals++;
+  await click('[data-back]');
+  await waitFor(`document.getElementById('notes-conflict')`, 4000, 'the choice after Back');
+  must(await ev(`!document.getElementById('pageview').hidden`), 'left the page');
+  must(!(await notesOf('M-007')).includes('Person text F.'), 'the text was saved over the agent');
+  await click('[data-keep-mine]');
+  await waitDisk(async () => (await notesOf('M-007')).includes('Person text F.'), 4000, 'keep mine');
+  await waitFor(`!document.getElementById('notes-edit') && !document.getElementById('notes-conflict')`);
+  await click('[data-back]');
+  await waitFor(`document.getElementById('pageview').hidden`);
+  // no conflict: Back saves and leaves
+  await openNotesEditor('\nPerson text G.\n');
+  await click('[data-back]');
+  await waitFor(`document.getElementById('pageview').hidden`, 4000, 'the board after Back');
+  await waitDisk(async () => (await notesOf('M-007')).includes('Person text G.'), 4000, 'the text saved by Back');
+});
+
 check('17 no page exceptions or console errors', async () => {
   must(problems.length === 0, problems.join(' || '));
-  must(refusals === 1, `${refusals} refused requests were logged by Chrome, expected exactly the one from check 6`);
+  must(refusals === 1 + conflictRefusals, `${refusals} refused requests were logged by Chrome, expected the one from check 6 and ${conflictRefusals} notes conflicts`);
   must(mailRefusals === 1, `${mailRefusals} refused mail uploads were logged by Chrome, expected exactly the one from check 21`);
 });
 

@@ -301,3 +301,38 @@ test('ids are read forgivingly in change objects', async () => {
   assert.deepEqual(r.lines, ['M-013 move above M-009']);
   await refused(dir, { type: 'move', id: 'thirteen', where: 'above', other: 'M-009' }, /not a mission id/);
 });
+
+test('notes with expect: matching saves; differing is refused with a code and the current notes, writing nothing', async () => {
+  const dir = await freshCopy();
+  const rel = 'missions/M-005/mission.md';
+  const current = mission((await readState(dir)), 'M-005').notes;
+  let r = await ok(dir, { type: 'notes', id: 'M-005', text: 'Mine.\n', expect: current });
+  assert.deepEqual(r.lines, ['M-005 notes updated']);
+
+  const fileBefore = await read(dir, rel), logBefore = (await logEntries(dir)).length;
+  r = await refused(dir, { type: 'notes', id: 'M-005', text: 'Other.\n', expect: current }, /changed by someone else/);
+  assert.equal(r.code, 'notes-changed');
+  assert.equal(r.notes, 'Mine.\n');
+  assert.equal(await read(dir, rel), fileBefore);
+  assert.equal((await logEntries(dir)).length, logBefore);
+});
+
+test('notes with expect: CRLF file against an LF expect, and trailing whitespace, are not a difference', async () => {
+  const dir = await freshCopy();
+  const rel = 'missions/M-005/mission.md';
+  const text = (await read(dir, rel)).replace(/\r?\n/g, '\r\n');
+  await write(dir, rel, text);
+  const state = await readState(dir);
+  const notesLf = mission(state, 'M-005').notes.replace(/\r\n/g, '\n');
+  const r = await ok(dir, { type: 'notes', id: 'M-005', text: 'New text\n', expect: notesLf.replace(/\s+$/, '') });
+  assert.deepEqual(r.lines, ['M-005 notes updated']);
+  assert.ok((await read(dir, rel)).endsWith('New text\r\n'));
+});
+
+test('notes without expect behaves as before', async () => {
+  const dir = await freshCopy();
+  await ok(dir, { type: 'note', id: 'M-005', text: 'agent line' });
+  const r = await ok(dir, { type: 'notes', id: 'M-005', text: 'Whole new\n' });
+  assert.deepEqual(r.lines, ['M-005 notes updated']);
+  assert.equal(r.code, undefined);
+});

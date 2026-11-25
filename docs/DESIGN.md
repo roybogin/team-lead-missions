@@ -101,7 +101,7 @@ Every modification goes through one function that takes a list of changes, check
 | `rank` | `id`, `to` (`top`, `bottom`, or a 1-based position) | Place the mission at that position among open missions. |
 | `person` | `id`, `add` or `remove` (a name) | Add or remove one person. |
 | `note` | `id`, `text` | Append text to the notes on a new line. |
-| `notes` | `id`, `text` | Replace the whole notes. For the board's editor only. |
+| `notes` | `id`, `text`, optional `expect` | Replace the whole notes. For the board's editor only. With `expect` (the text the editor started from), refuse if the notes changed meanwhile; the refusal carries `code: "notes-changed"` and the current `notes`, which the server passes through in its 400 answer. Line endings and trailing whitespace are ignored in the comparison. |
 | `period` | `id`, `add` `{from,to}` or `set` `{index,from,to}` or `remove` `index` | Edit the work periods. |
 | `link` | `id`, `add` `{name,target}` or `remove` `index` | Edit links. |
 | `mail` | `id`, `add` `{subject,from,date,body,file?}` or `remove` (file name) | Add or remove a mail file. |
@@ -221,6 +221,7 @@ The prototype, ported:
 - Three layouts (by status, by length, by importance), the done bar, the mission page with notes, mails and links, people, periods and the importance box, dark mode, "change by text", "what changed" with undo.
 - New in the real board: a "New mission" button, and live refresh from `/api/events`.
 - The theme choice and the chosen layout stay in the browser's local storage; nothing else does.
+- The notes editor sends the text it started from. If the notes changed elsewhere meanwhile, the board shows both texts with "Keep mine", "Keep the other" and "Put the other below mine", and never drops what was typed. Leaving the page saves unsaved notes through the same guard.
 - No external resources: no CDN, no web fonts.
 
 ## Testing
@@ -229,4 +230,4 @@ The prototype, ported:
 
 ## Later
 
-A guard against two edits of the same notes, a decision on protecting the data folder, import of the existing OneNote page. See [TODO.md](TODO.md).
+A decision on protecting the data folder, import of the existing OneNote page. See [TODO.md](TODO.md).

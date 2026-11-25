@@ -452,3 +452,16 @@ test('default opener: one explorer.exe / xdg-open / open call, no shell, one pat
   try { await makeOpener({ platform: 'win32' })('C:\\x\\y.docx'); } finally { cp.spawn = original; }
   assert.deepEqual(calls, [['explorer.exe', ['C:\\x\\y.docx'], { shell: false, detached: true, stdio: 'ignore' }]]);
 });
+
+test('a notes change whose expect is out of date is a 400 with a code and the current notes', () => withServer(async (s, dir) => {
+  await post(s, '/api/apply', { changes: [{ type: 'note', id: 'M-005', text: 'agent line' }] });
+  const before = await tree(dir);
+  const r = await post(s, '/api/apply', { changes: [{ type: 'notes', id: 'M-005', text: 'mine', expect: 'what the editor started from' }] });
+  assert.equal(r.status, 400);
+  const body = json(r);
+  assert.equal(body.ok, false);
+  assert.equal(body.code, 'notes-changed');
+  assert.match(body.error, /changed by someone else/);
+  assert.ok(body.notes.endsWith('agent line\n'));
+  assert.deepEqual(await tree(dir), before);
+}));

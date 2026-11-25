@@ -17,8 +17,12 @@ export function nextMissionId(snapshot) {
   return 'M-' + String(max + 1).padStart(3, '0');
 }
 
-class ChangeError extends Error {}
-const refuse = (msg) => { throw new ChangeError(msg); };
+class ChangeError extends Error {
+  constructor(message, extra) { super(message); if (extra) Object.assign(this, extra); }
+}
+const refuse = (msg, extra) => { throw new ChangeError(msg, extra); };
+// Notes compared for the editor's guard: line endings alike, nothing but whitespace after the last text.
+const sameNotes = (s) => String(s).replace(/\r\n|\r/g, '\n').replace(/\s+$/, '');
 
 const SET_FIELDS = ['title', 'status', 'length', 'waiting', 'due', 'partners'];
 const FIELD_ALIASES = { deadline: 'due', 'waiting on': 'waiting', 'waiting for': 'waiting', partner: 'partners' };
@@ -244,6 +248,12 @@ const ops = {
   notes(w, c, lines) {
     const m = need(w, c.id);
     if (typeof c.text !== 'string') refuse('Replacing the notes needs the whole text.');
+    if (c.expect !== undefined && c.expect !== null) {
+      if (typeof c.expect !== 'string') refuse('"expect" must be the notes text the editor started from.');
+      if (sameNotes(c.expect) !== sameNotes(m.doc.notes)) {
+        refuse(`The notes of ${m.id} were changed by someone else; nothing was saved.`, { code: 'notes-changed', notes: F.toEol(m.doc.notes, '\n') });
+      }
+    }
     if (F.setNotes(m.doc, F.toEol(c.text, m.doc.eol))) lines.push(`${m.id} notes updated`);
   },
 
@@ -403,7 +413,7 @@ export function applyToSnapshot(snapshot, changes, { today } = {}) {
     const next = { ...snapshot, files, folders, maxNumber: w.maxNumber };
     return { ok: true, lines: Object.keys(writes).length ? lines : [], writes, created: w.created, snapshot: next };
   } catch (e) {
-    if (e instanceof ChangeError) return { ok: false, error: e.message };
+    if (e instanceof ChangeError) return { ok: false, error: e.message, ...(e.code ? { code: e.code, notes: e.notes } : {}) };
     throw e;
   }
 }

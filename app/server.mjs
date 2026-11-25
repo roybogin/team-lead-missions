@@ -275,7 +275,7 @@ export async function startServer({ dataDir, port = 4173, host = HOST, opener = 
   };
 
   const answer = async (res, r) => {
-    if (!r.ok) return sendError(res, 400, scrub(r.error));
+    if (!r.ok) return sendJson(res, 400, { ok: false, error: scrub(r.error), ...(r.code ? { code: r.code, notes: r.notes } : {}) });
     const mail = r.file ? { id: r.id, mail: r.mail, file: r.file } : {};
     return sendJson(res, 200, { ok: true, lines: r.lines, created: r.created || [], ...mail, state: await stateBody() });
   };

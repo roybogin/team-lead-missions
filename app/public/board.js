@@ -26,6 +26,10 @@
   let drag = null;
   let editingNotes = false;
   let notesDraft = '';
+  let notesBase = '';       // the notes text the editor started from; sent as `expect`
+  let notesStale = false;   // the notes changed on disk while the editor is open
+  let notesConflict = null; // { mine, current } after a refused save
+  let leaving = false;
   let adding = null;
   let addDraft = {};
   let flash = new Set();
@@ -197,7 +201,23 @@
     });
   }
   const blocked = () => !!drag || fileDragOn || (!!pageId && (editingNotes || touched));
+  const sameNotes = (s) => String(s == null ? '' : s).replace(/\r\n|\r/g, '\n').replace(/\s+$/, '');
+  // While the notes editor is open a refresh does not redraw the page; it only checks whether the notes changed on disk.
+  function peekNotes() {
+    const id = pageId;
+    return enqueue(async () => {
+      const res = await fetch('/api/state', { cache: 'no-store' });
+      const data = await res.json();
+      if (!editingNotes || notesConflict || pageId !== id) return;
+      const m = (data.missions || []).find((x) => x.id === id);
+      if (!m) return;
+      notesStale = sameNotes(m.notes) !== sameNotes(notesBase);
+      const n = $('notes-notice');
+      if (n) n.hidden = !notesStale;
+    }).catch(() => {});
+  }
   function requestRefresh() {
+    if (pageId && editingNotes && !drag && !fileDragOn) { pendingRefresh = true; if (!notesConflict) peekNotes(); return; }
     if (blocked()) { pendingRefresh = true; return; }
     pendingRefresh = false;
     loadState().then(() => showConn(false)).catch(() => showConn(true));
@@ -295,6 +315,16 @@
       : '<li class="empty">Drag a card or edit a mission, and each change is listed here.</li>';
   }
 
+  function notesEditor() {
+    if (notesConflict) {
+      return '<div class="notes-conflict" id="notes-conflict"><p class="notice">These notes were changed elsewhere while you were editing. Choose what to keep.</p>' +
+        '<label class="conflict-label">Your text<textarea class="notes-edit" id="notes-mine" aria-label="Your notes">' + esc(notesConflict.mine) + '</textarea></label>' +
+        '<label class="conflict-label">Current saved text (read-only)<textarea class="notes-edit" id="notes-theirs" aria-label="Current saved notes" readonly>' + esc(notesConflict.current) + '</textarea></label>' +
+        '<div class="conflict-actions"><button type="button" class="btn" data-keep-mine>Keep mine</button> <button type="button" class="btn" data-keep-other>Keep the other</button> <button type="button" class="btn" data-put-below>Put the other below mine</button></div></div>';
+    }
+    return '<div class="notice" id="notes-notice"' + (notesStale ? '' : ' hidden') + '>These notes were changed elsewhere; you will be asked what to keep when you save.</div>' +
+      '<textarea class="notes-edit" id="notes-edit" aria-label="Notes">' + esc(notesDraft) + '</textarea>';
+  }
   function renderPage() {
     const id = pageId, m = M[id], open = openIds();
     const opt = (list, cur) => list.map((x) => '<option value="' + x.key + '"' + (x.key === cur ? ' selected' : '') + '>' + x.label + '</option>').join('');
@@ -324,8 +354,8 @@
       '<div class="page-top"><button type="button" class="btn" data-back>Back to board</button><span class="id">' + esc(id) + '</span></div>' +
       '<input class="page-title" data-f="title" aria-label="Title" value="' + esc(m.title) + '">' +
       '<div class="page"><div>' +
-        '<div class="sheet"><div class="bar"><h2>Notes and context</h2><span>' + (editingNotes ? '<button type="button" class="linkbtn" data-cancel-notes>Cancel</button> &nbsp; ' : '') + '<button type="button" class="linkbtn" data-edit-notes>' + (editingNotes ? 'Save notes' : 'Edit') + '</button></span></div>' +
-          (editingNotes ? '<textarea class="notes-edit" id="notes-edit" aria-label="Notes">' + esc(notesDraft) + '</textarea>' : '<div class="notes">' + rich(m.notes) + '</div>') + '</div>' +
+        '<div class="sheet"><div class="bar"><h2>Notes and context</h2><span>' + (notesConflict ? '' : (editingNotes ? '<button type="button" class="linkbtn" data-cancel-notes>Cancel</button> &nbsp; ' : '') + '<button type="button" class="linkbtn" data-edit-notes>' + (editingNotes ? 'Save notes' : 'Edit') + '</button>') + '</span></div>' +
+          (editingNotes ? notesEditor() : '<div class="notes">' + rich(m.notes) + '</div>') + '</div>' +
         '<div class="sheet"><div class="bar"><h2>Mails and links</h2><span><button type="button" class="linkbtn" data-add="mail">Add mail</button> &nbsp; <button type="button" class="linkbtn" data-add="link">Add link</button></span></div>' +
           (mails + links || '<div class="none">Nothing attached yet.</div>') + addForm + '</div>' +
       '</div><div class="side">' +
@@ -348,7 +378,7 @@
   function setPage(id) {
     if (id === pageId) return;
     pageId = id;
-    editingNotes = false; adding = null; addDraft = {}; touched = false;
+    editingNotes = false; notesStale = false; notesConflict = null; adding = null; addDraft = {}; touched = false;
     render();
     window.scrollTo(0, 0);
     flushPending();
@@ -362,7 +392,19 @@
   }
   function onLocation() {
     const id = idFromHash();
-    setPage(id && (!loaded || M[id]) ? id : null);
+    const target = id && (!loaded || M[id]) ? id : null;
+    if (pageId && editingNotes) {
+      if (target === pageId) return;
+      if (notesConflict || sameNotes(notesDraft) !== sameNotes(notesBase)) {
+        // unsaved notes: stay on the page, save through the guarded path, leave only when it worked
+        try { history.pushState({ board: true }, '', '#' + pageId); } catch (e) { /* ignore */ }
+        if (leaving || notesConflict) return;
+        leaving = true;
+        saveNotes().then((saved) => { leaving = false; if (saved) navigate(target); });
+        return;
+      }
+    }
+    setPage(target);
   }
   window.addEventListener('popstate', onLocation);
   window.addEventListener('hashchange', onLocation);
@@ -533,16 +575,38 @@
   }
 
   /* ---- notes ---- */
+  // Saves through the guarded path. Resolves true when the editor closed (saved or nothing to save),
+  // false when the save was refused and the editor (or the conflict choice) is still on the page.
   function saveNotes() {
-    const ta = $('notes-edit');
-    if (!ta) return;
-    const id = pageId, v = ta.value;
+    const id = pageId, ta = $('notes-edit');
+    const v = ta ? ta.value : notesDraft, base = notesBase;
+    notesConflict = null; notesStale = false;
+    if (sameNotes(v) === sameNotes(base)) { editingNotes = false; render(); flushPending(); return Promise.resolve(true); }
     editingNotes = false;
-    if (v === M[id].notes) { render(); flushPending(); return; }
-    send([{ type: 'notes', id, text: v }]).then((r) => {
-      if (!r.ok) { editingNotes = true; notesDraft = v; render(); }
-      else flushPending();
+    return apply({ changes: [{ type: 'notes', id, text: v, expect: base }] }, { quiet: true }).then((r) => {
+      if (r.ok) { flushPending(); return true; }
+      editingNotes = true; notesDraft = v;
+      if (r.code === 'notes-changed') { notesConflict = { mine: v, current: r.notes || '' }; clearError(); }
+      else showError(r.error || 'The change was refused.');
+      render();
+      return false;
     });
+  }
+  // Their text, a blank line, then the lines of the current text that are not already in theirs.
+  function mergeBelow(mine, current) {
+    const have = new Set(mine.split('\n').map((l) => l.trim()).filter(Boolean));
+    const extra = [];
+    let gap = false;
+    current.split('\n').forEach((l) => {
+      if (!l.trim()) { gap = extra.length > 0; return; }
+      if (have.has(l.trim())) return;
+      if (gap) extra.push('');
+      gap = false;
+      extra.push(l);
+    });
+    const head = mine.replace(/\s+$/, '');
+    if (!extra.length) return mine;
+    return (head ? head + '\n\n' : '') + extra.join('\n') + '\n';
   }
 
   /* ---- opening with the system's program ---- */
@@ -586,11 +650,23 @@
     if (opener) { navigate(opener.dataset.open || opener.dataset.id); return; }
     if (!pageId) return;
     const id = pageId, m = M[id];
-    if (t.closest('[data-back]')) { if (editingNotes) { saveNotes(); } goBack(); return; }
+    if (t.closest('[data-back]')) {
+      if (!editingNotes) { goBack(); return; }
+      if (notesConflict) { $('notes-mine').focus(); return; }
+      saveNotes().then((saved) => { if (saved) goBack(); });
+      return;
+    }
+    if (t.closest('[data-keep-mine]')) { notesDraft = $('notes-mine').value; notesBase = notesConflict.current; notesConflict = null; saveNotes(); return; }
+    if (t.closest('[data-keep-other]')) { editingNotes = false; notesConflict = null; notesStale = false; notesDraft = ''; pendingRefresh = false; loadState().then(() => render()); return; }
+    if (t.closest('[data-put-below]')) {
+      notesDraft = mergeBelow($('notes-mine').value, notesConflict.current); notesBase = notesConflict.current; notesConflict = null; notesStale = false;
+      render(); const ta = $('notes-edit'); if (ta) ta.focus();
+      return;
+    }
     if (t.closest('[data-cancel-notes]')) { editingNotes = false; render(); flushPending(); return; }
     if (t.closest('[data-edit-notes]')) {
       if (editingNotes) saveNotes();
-      else { editingNotes = true; notesDraft = m.notes; render(); $('notes-edit').focus(); }
+      else { editingNotes = true; notesStale = false; notesDraft = m.notes; notesBase = m.notes; render(); $('notes-edit').focus(); }
       return;
     }
     const add = t.closest('[data-add]');
@@ -642,7 +718,7 @@
   document.addEventListener('input', (e) => {
     const t = e.target;
     touched = true;
-    if (t.id === 'notes-edit') notesDraft = t.value;
+    if (t.id === 'notes-edit' || t.id === 'notes-mine') notesDraft = t.value;
     else if (t.id && t.id.indexOf('it-') === 0) addDraft[t.id] = t.value;
   });
   document.addEventListener('focusin', () => { touched = false; });
