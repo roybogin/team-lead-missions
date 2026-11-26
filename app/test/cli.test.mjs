@@ -160,7 +160,7 @@ test('help, no arguments and unknown commands', async () => {
   for (const args of [[], ['help']]) {
     const r = run(args, { MISSIONS_DATA: d });
     assert.equal(r.code, 0);
-    assert.equal((r.out.match(/^\s+apply "/gm) || []).length, 3);
+    assert.equal((r.out.match(/^\s+apply "/gm) || []).length, 4);
   }
   const r = run(['frobnicate', '--data', d]);
   assert.equal(r.code, 1);
@@ -177,4 +177,30 @@ test('quotes, pipes, Hebrew and Windows paths survive apply and show', async () 
   assert.ok(r.out.includes(title));
   assert.ok(r.out.includes(note));
   assert.ok(run(['--data', d, 'list']).out.includes(title));
+});
+
+test('show --json prints the mission with its position; show names each mail file', async () => {
+  const d = await freshCopy();
+  const j = JSON.parse(run(['--data', d, 'show', 'M-003', '--json']).out);
+  assert.equal(j.id, 'M-003');
+  assert.equal(j.position, 3);
+  assert.equal(j.links[1].target, '\\\\share\\missions\\M-003');
+  assert.equal(j.mails[0].file, '2026-11-09-questionnaire.eml');
+  assert.match(j.notes, /Finance owns question 31/);
+  assert.equal(JSON.parse(run(['--data', d, 'show', 'M-015', '--json']).out).position, null);
+  assert.match(run(['--data', d, 'show', 'M-003']).out, /^  2026-11-09-questionnaire\.md \| 2026-11-09 \| Auditor \| .* \| original: 2026-11-09-questionnaire\.eml$/m);
+});
+
+test('apply attach: reads the file by path; a missing file changes nothing', async () => {
+  const d = await freshCopy();
+  const eml = path.join(path.dirname(SCRIPT), 'test', 'fixtures', 'plain-ascii.eml');
+  let r = run(['--data', d, 'apply', `M-004 attach: ${eml}`, 'M-004 status: blocked', '--by', 'glm']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^M-004 mail added: Printer queue on floor 3$/m);
+  assert.ok(await read(d, 'missions/M-004/mails/plain-ascii.eml'));
+  const before = await tree(d);
+  r = run(['--data', d, 'apply', 'M-004 due 2026-12-01', `M-004 attach: ${eml}.missing`]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /There is no file .*missing; give the full path/);
+  assert.deepEqual(await tree(d), before);
 });

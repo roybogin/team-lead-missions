@@ -256,49 +256,79 @@ async function commitGroup(dataDir, snapshot, r, opts, originals = []) {
   }
 }
 
+// Turn each `attach` change into a `mail` add plus the original to save beside it. A name already
+// taken in the mission's mails folder, or earlier in the group, gets a suffix.
+// Returns { changes, originals: [{ rel, bytes }] } or { error }.
+async function expandAttachments(dataDir, changes) {
+  const list = Array.isArray(changes) ? changes : [changes];
+  const out = [], originals = [], taken = new Map();
+  for (const c of list) {
+    if (!c || typeof c !== 'object' || C.changeType(c) !== 'attach') { out.push(c); continue; }
+    const id = F.normalizeId(c.id);
+    if (!id) return { error: c.id ? `"${c.id}" is not a mission id; write it like M-003.` : 'Say which mission the mail belongs to, for example M-003.' };
+    if (!(c.bytes instanceof Uint8Array)) {
+      return { error: 'Attaching a mail file needs the file itself: drop it on the board, or use "attach:" with its path on the command line.' };
+    }
+    const parsed = parseMailFile(c.name, c.bytes);
+    if (!parsed.ok) return { error: parsed.error };
+    if (!taken.has(id)) taken.set(id, new Set((await readDir(path.join(dataDir, MISSIONS, id, 'mails'))).map((e) => e.name.toLowerCase())));
+    const names = taken.get(id);
+    const file = uniqueFileName(safeFileName(c.name), names);
+    names.add(file.toLowerCase());
+    const subject = parsed.subject || file.replace(/\.[^.]*$/, '');
+    out.push({ type: 'mail', id, add: { subject, from: parsed.from, date: parsed.date, body: parsed.body, file } });
+    originals.push({ rel: C.mailsPrefix(id) + file, bytes: Buffer.from(c.bytes.buffer, c.bytes.byteOffset, c.bytes.byteLength) });
+  }
+  return { changes: out, originals };
+}
+
+// Check and write one group while holding the lock. Returns the applyToSnapshot result plus
+// { state, entry }, or { ok: false, error }.
+async function applyLocked(dataDir, changes, opts) {
+  const snapshot = await loadSnapshot(dataDir);
+  const x = await expandAttachments(dataDir, changes);
+  if (x.error) return { ok: false, error: x.error };
+  const r = C.applyToSnapshot(snapshot, x.changes, { today: todayFrom(opts) });
+  if (!r.ok) return r;
+  const state = C.buildState(r.snapshot);
+  if (!Object.keys(r.writes).length) return { ...r, lines: [], state, created: [] };
+  const entry = await commitGroup(dataDir, snapshot, r, opts, x.originals);
+  return { ...r, state, entry };
+}
+
 // Apply one group of changes. All are checked before anything is written.
 // opts: { by, today: 'YYYY-MM-DD', now: Date | () => Date }
 // Returns { ok: true, lines, state, created, time } or { ok: false, error }.
 export async function applyChanges(dataDir, changes, opts = {}) {
   return guarded(() => withLock(dataDir, async () => {
-    const snapshot = await loadSnapshot(dataDir);
-    const r = C.applyToSnapshot(snapshot, changes, { today: todayFrom(opts) });
+    const r = await applyLocked(dataDir, changes, opts);
     if (!r.ok) return r;
-    const state = C.buildState(r.snapshot);
-    if (!Object.keys(r.writes).length) return { ok: true, lines: [], state, created: [] };
-    const entry = await commitGroup(dataDir, snapshot, r, opts);
-    return { ok: true, lines: r.lines, state, created: r.created, time: entry.time };
+    return { ok: true, lines: r.lines, state: r.state, created: r.created, ...(r.entry ? { time: r.entry.time } : {}) };
   }));
 }
 
 // Attach a dropped mail file (.msg or .eml) to a mission, or with id null start a new mission
-// (status start, length short, title = the subject) with it. The original bytes are saved in the
-// mission's mails/ folder under a safe, unused name, and a mail file names it in `file:`.
-// One change group, logged with the original's size and hash so undo can remove it.
+// (status start, length short, title = the subject) with it: one `attach` change, after a `new`
+// one when there is no mission yet.
 // Returns { ok: true, id, mail, file, lines, state, created, time } or { ok: false, error }.
 export async function attachMail(dataDir, { id = null, name, bytes }, opts = {}) {
   return guarded(async () => {
     const parsed = parseMailFile(name, bytes);
     if (!parsed.ok) return parsed;
     const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    const data = Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
     return withLock(dataDir, async () => {
-      const snapshot = await loadSnapshot(dataDir);
-      const target = id == null ? C.nextMissionId(snapshot) : F.normalizeId(id);
+      const target = id == null ? C.nextMissionId(await loadSnapshot(dataDir)) : F.normalizeId(id);
       if (!target) return { ok: false, error: `"${id}" is not a mission id; write it like M-003.` };
-      const taken = new Set((await readDir(path.join(dataDir, MISSIONS, target, 'mails'))).map((e) => e.name.toLowerCase()));
-      const file = uniqueFileName(safeFileName(name), taken);
-      const subject = parsed.subject || file.replace(/\.[^.]*$/, '');
       const changes = [];
-      if (id == null) changes.push({ type: 'new', title: subject });
-      changes.push({ type: 'mail', id: target, add: { subject, from: parsed.from, date: parsed.date, body: parsed.body, file } });
-      const r = C.applyToSnapshot(snapshot, changes, { today: todayFrom(opts) });
+      if (id == null) changes.push({ type: 'new', title: parsed.subject || safeFileName(name).replace(/\.[^.]*$/, '') });
+      changes.push({ type: 'attach', id: target, name, bytes: u8 });
+      const r = await applyLocked(dataDir, changes, opts);
       if (!r.ok) return r;
       if (id == null && r.created[0] !== target) throw new Error('The new mission did not get the expected number; nothing was changed.');
       const pre = C.mailsPrefix(target);
-      const mail = Object.keys(r.writes).find((k) => k.startsWith(pre) && r.writes[k].before == null).slice(pre.length);
-      const entry = await commitGroup(dataDir, snapshot, r, opts, [{ rel: pre + file, bytes: data }]);
-      return { ok: true, id: target, mail, file, lines: r.lines, state: C.buildState(r.snapshot), created: r.created, time: entry.time };
+      const mail = Object.keys(r.writes).find((k) => k.startsWith(pre) && k.endsWith('.md') && r.writes[k].before == null).slice(pre.length);
+      const file = F.parseMail(mail, r.writes[pre + mail].after).file;
+      return { ok: true, id: target, mail, file, lines: r.lines, state: r.state, created: r.created, time: r.entry.time };
     });
   });
 }

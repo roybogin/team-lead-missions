@@ -7,9 +7,11 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SAMPLE } from './helpers.mjs';
+import { parseChangeLine } from '../lib/changes.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PREFIX = 'node app/missions.mjs';
+const MAIL_FILE = path.join(ROOT, 'app', 'test', 'fixtures', 'plain-ascii.eml');
 
 // Split a command into words the way cmd.exe does for these examples: double quotes group, backslashes are literal.
 function words(cmd) {
@@ -48,7 +50,7 @@ test('every command in AGENT-GUIDE.md runs against a copy of the sample data', a
     const env = { ...process.env, MISSIONS_TODAY: '2026-11-25' };
     delete env.MISSIONS_DATA;
     for (const { cmd, refused } of list) {
-      const w = words(cmd).map((x) => (x === 'DATA_FOLDER' ? data : x));
+      const w = words(cmd).map((x) => (x === 'DATA_FOLDER' ? data : x.replace('MAIL_FILE', MAIL_FILE)));
       assert.ok(w.includes(data), `the example names no data folder: ${cmd}`);
       const r = spawnSync(process.execPath, w.slice(1), { cwd: ROOT, encoding: 'utf8', env });
       assert.equal(r.status, refused ? 1 : 0, `${cmd}\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
@@ -58,5 +60,22 @@ test('every command in AGENT-GUIDE.md runs against a copy of the sample data', a
     assert.equal(check.status, 0, check.stderr);
   } finally {
     await fs.rm(parent, { recursive: true, force: true });
+  }
+});
+
+test('AGENT-GUIDE.md shows a line for every kind of change', async () => {
+  const md = await fs.readFile(path.join(ROOT, 'AGENT-GUIDE.md'), 'utf8');
+  const kinds = new Set();
+  for (const { cmd, refused } of examples(md)) {
+    const w = words(cmd);
+    if (refused || w[2] !== '--data' || w[4] !== 'apply') continue;
+    for (const line of w.slice(5).filter((x, i, a) => !x.startsWith('--') && a[i - 1] !== '--by')) {
+      const r = parseChangeLine(line);
+      assert.equal(r.ok, true, `${line}: ${r.error}`);
+      for (const c of r.changes) kinds.add(c.type === 'notes' ? (c.find ? 'notes edit' : 'notes replace') : c.type);
+    }
+  }
+  for (const k of ['set', 'move', 'rank', 'person', 'note', 'notes edit', 'notes replace', 'period', 'link', 'mail', 'attach', 'new']) {
+    assert.ok(kinds.has(k), `the guide shows no line for ${k}`);
   }
 });

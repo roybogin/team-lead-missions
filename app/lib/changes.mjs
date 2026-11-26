@@ -202,8 +202,20 @@ const ops = {
   rank(w, c, lines) {
     const m = need(w, c.id);
     if (statusOf(m) === 'done') refuse(`${m.id} is done; reopen it before ranking it.`);
-    const to = String(c.to == null ? '' : c.to).trim().toLowerCase();
     const rest = w.order.filter((x) => x !== m.id);
+    const step = c.up != null ? c.up : c.down;
+    if (step != null) {
+      const n = Number(step);
+      if (!Number.isInteger(n) || n < 1) refuse(`"${step}" is not a number of places; use 1 or more.`);
+      if (c.up != null && c.down != null) refuse('Say up or down, not both.');
+      const at = w.order.indexOf(m.id);
+      const pos = c.up != null ? Math.max(0, at - n) : Math.min(rest.length, at + n);
+      rest.splice(pos, 0, m.id);
+      w.order = rest;
+      if (pos !== at) lines.push(`${m.id} ${pos < at ? 'up' : 'down'} ${Math.abs(pos - at)}`);
+      return;
+    }
+    const to = String(c.to == null ? '' : c.to).trim().toLowerCase();
     let pos, label;
     if (to === 'top' || to === 'first') { pos = 0; label = 'to top'; }
     else if (to === 'bottom' || to === 'last') { pos = rest.length; label = 'to bottom'; }
@@ -247,6 +259,20 @@ const ops = {
 
   notes(w, c, lines) {
     const m = need(w, c.id);
+    if (c.find !== undefined && c.find !== null) {
+      if (typeof c.find !== 'string' || !c.find.trim()) refuse('Say which text of the notes to change.');
+      const find = F.toEol(c.find, m.doc.eol);
+      const replace = F.toEol(c.replace == null ? '' : String(c.replace), m.doc.eol);
+      const notes = m.doc.notes || '';
+      const at = notes.indexOf(find);
+      if (at < 0) refuse(`The notes of ${m.id} do not contain "${c.find}"; copy the text exactly as show prints it.`);
+      if (notes.indexOf(find, at + 1) >= 0) refuse(`"${c.find}" appears more than once in the notes of ${m.id}; quote more of the text around it.`);
+      if (F.setNotes(m.doc, notes.slice(0, at) + replace + notes.slice(at + find.length))) {
+        const short = (t) => (t.length > 40 ? t.slice(0, 39) + '…' : t);
+        lines.push(`${m.id} notes: ${short(c.find.trim())} → ${replace.trim() ? short(String(c.replace).trim()) : 'removed'}`);
+      }
+      return;
+    }
     if (typeof c.text !== 'string') refuse('Replacing the notes needs the whole text.');
     if (c.expect !== undefined && c.expect !== null) {
       if (typeof c.expect !== 'string') refuse('"expect" must be the notes text the editor started from.');
@@ -307,8 +333,20 @@ const ops = {
       lines.push(`${m.id} link added: ${name || target}`);
     } else {
       const links = F.getValues(m.doc, 'link').map(F.parseLink);
-      const i = Number(asIndex(c.remove));
-      if (!Number.isInteger(i) || i < 0 || i >= links.length) refuse(`${m.id} has no link number ${asIndex(c.remove)}; it has ${links.length} (counted from 0).`);
+      const which = asIndex(c.remove);
+      let i;
+      if (typeof which === 'number' || /^\s*\d+\s*$/.test(String(which))) {
+        i = Number(which);
+        if (!Number.isInteger(i) || i < 0 || i >= links.length) refuse(`${m.id} has no link number ${which}; it has ${links.length} (counted from 0).`);
+      } else {
+        const key = oneLine(typeof which === 'object' && which ? which.name || which.target : which, 'A link name').toLowerCase();
+        if (!key) refuse('Say which link to remove: its name or its number.');
+        let hits = links.map((l, n) => (l.name.toLowerCase() === key ? n : -1)).filter((n) => n >= 0);
+        if (!hits.length) hits = links.map((l, n) => (l.target.toLowerCase() === key ? n : -1)).filter((n) => n >= 0);
+        if (!hits.length) refuse(`${m.id} has no link named "${key}".`);
+        if (hits.length > 1) refuse(`${m.id} has ${hits.length} links named "${key}"; remove one by its number.`);
+        i = hits[0];
+      }
       F.removeValue(m.doc, 'link', i);
       lines.push(`${m.id} link removed: ${links[i].name || links[i].target}`);
     }
@@ -338,7 +376,15 @@ const ops = {
       const r = c.remove;
       let name = oneLine(typeof r === 'object' ? r.name || r.file : r, 'The mail file name');
       if (!name || /[\\/]/.test(name) || name.startsWith('.')) refuse(`"${name}" is not a mail file name.`);
-      if (!name.toLowerCase().endsWith('.md')) name += '.md';
+      // The name of the mail file, with or without .md, or of the original it names in `file:`.
+      const byOriginal = (n) => {
+        const hit = Object.keys({ ...w.files, ...w.out }).filter((k) => k.startsWith(pre) && k.endsWith('.md') && !k.slice(pre.length).includes('/') && current(w, k) != null)
+          .filter((k) => F.parseMail(k, current(w, k)).file.toLowerCase() === n.toLowerCase());
+        return hit.length === 1 ? hit[0].slice(pre.length) : null;
+      };
+      const exists = (n) => current(w, pre + n) != null;
+      const isMd = name.toLowerCase().endsWith('.md');
+      if (!(isMd && exists(name))) name = exists(name + '.md') ? name + '.md' : byOriginal(name) || (isMd ? name : name + '.md');
       const text = current(w, pre + name);
       if (text == null) refuse(`${m.id} has no mail ${name}.`);
       w.out[pre + name] = null;
@@ -459,6 +505,41 @@ export function parseChangeLine(text, state) {
   const restFull = full.slice(im.index + im[0].length).replace(/^\s*:?\s*/, '');
   const set = (field, value, extra) => ok([{ type: 'set', id, field, value, ...(extra || {}) }]);
 
+  if ((m = /^(?:notes?\s+replace|replace\s+(?:the\s+)?notes?)\s*:\s*([\s\S]+)$/i.exec(restFull))) return ok([{ type: 'notes', id, text: m[1].trim() + '\n' }]);
+  if ((m = /^(?:notes?\s+edit|edit\s+(?:the\s+)?notes?)\s*:\s*([\s\S]+)$/i.exec(restFull))) {
+    const at = m[1].indexOf(' => ');
+    const find = at < 0 ? (/\s=>$/.test(m[1]) ? m[1].replace(/\s=>$/, '') : null) : m[1].slice(0, at);
+    if (find == null || !find.trim()) return fail(`Write it as: ${id} note edit: old text => new text (nothing after => deletes the old text).`);
+    return ok([{ type: 'notes', id, find: find.trim(), replace: at < 0 ? '' : m[1].slice(at + 4).trim() }]);
+  }
+  if ((m = /^(?:links?\s+remove|remove\s+(?:the\s+)?link)\s*:?\s*(.+)$/i.exec(rest))) {
+    const v = m[1].trim();
+    return ok([{ type: 'link', id, remove: /^\d+$/.test(v) ? Number(v) : v }]);
+  }
+  const periodText = restFull.replace(/[\s,;]+$/, '');
+  const range = (s) => { const r = /^(\S+?)\s*\.\.\s*(\S*)$/.exec(s.trim()); return r ? { from: r[1], to: r[2] } : null; };
+  const badRange = () => fail(`Write the period as from..to, for example: ${id} period add: 2026-11-10..2026-11-18 (leave out the end while the work goes on).`);
+  if ((m = /^(?:periods?\s+add|add\s+(?:a\s+)?(?:work\s+)?period)\s*:?\s*(.+)$/i.exec(periodText))) {
+    const r = range(m[1]);
+    return r ? ok([{ type: 'period', id, add: r }]) : badRange();
+  }
+  if ((m = /^(?:periods?\s+remove|remove\s+(?:the\s+)?(?:work\s+)?period)\s*:?\s*#?(\d+)$/i.exec(rest))) return ok([{ type: 'period', id, remove: Number(m[1]) }]);
+  if ((m = /^periods?\s*#?(\d+)\s*:\s*(.+)$/i.exec(periodText))) {
+    const r = range(m[2]);
+    return r ? ok([{ type: 'period', id, set: { index: Number(m[1]), ...r } }]) : badRange();
+  }
+  if ((m = /^(?:mails?\s+remove|remove\s+(?:the\s+)?mail)\s*:?\s*(.+)$/i.exec(rest))) return ok([{ type: 'mail', id, remove: m[1].trim() }]);
+  if ((m = /^(?:mails?(?:\s+add)?|add\s+(?:a\s+)?mail)\s*:\s*([\s\S]+)$/i.exec(restFull))) {
+    const parts = m[1].split('|');
+    const [subject, from, date] = parts.slice(0, 3).map((x) => x.trim());
+    const body = parts.length > 3 ? parts.slice(3).join('|').trim() : '';
+    if (!subject) return fail(`A mail needs a subject: ${id} mail: subject | sender | YYYY-MM-DD | text.`);
+    return ok([{ type: 'mail', id, add: { subject, from: from || '', date: date || '', body: body ? body + '\n' : '' } }]);
+  }
+  if ((m = /^(?:attach(?:\s+(?:the\s+)?mail(?:\s+file)?)?)\s*:\s*(.+)$/i.exec(restFull))) {
+    const p = m[1].trim().replace(/^"(.*)"$/, '$1');
+    return ok([{ type: 'attach', id, path: p, name: p.split(/[\\/]/).pop() }]);
+  }
   if ((m = /^notes?\s*\+?\s*:\s*([\s\S]+)$/i.exec(restFull))) return ok([{ type: 'note', id, text: m[1].trim() }]);
   if ((m = /^title\s*:\s*(.+)$/i.exec(restFull))) return set('title', m[1].trim());
   if ((m = /^waiting(?:\s+(?:on|for))?\s*:\s*(.*)$/i.exec(rest)) || (m = /^waiting\s+(?:on|for)\s+(.+)$/i.exec(rest))) return set('waiting', noneToEmpty(m[1]));
@@ -487,15 +568,19 @@ export function parseChangeLine(text, state) {
   if ((m = /^(?:who\s*-\s*:?|remove(?:\s+person)?\s*:?)\s*(.+)$/i.exec(rest))) {
     return ok(splitNames(m[1]).map((name) => ({ type: 'person', id, remove: name })));
   }
-  if ((m = /^(?:(?:move|put|place)\s+)?(above|before|over|below|after|under)\s+m[-\s]?(\d+)$/i.exec(rest))) {
+  if ((m = /^(?:(?:move|put|place)\s+)?(above|before|over|below|after|under|(?:is\s+)?(?:more|less)\s+(?:important|urgent)\s+than)\s+m[-\s]?(\d+)$/i.exec(rest))) {
     const other = F.normalizeId('M-' + m[2]);
     if (!hasMission(state, other)) return fail(`There is no mission ${other}.`);
-    const where = /^(above|before|over)$/i.test(m[1]) ? 'above' : 'below';
+    const where = /^(above|before|over)$|more/i.test(m[1]) ? 'above' : 'below';
     return ok([{ type: 'move', id, where, other }]);
   }
   if ((m = /^(?:(?:move|put|place)\s+)?(?:to\s+)?(?:the\s+)?(top|bottom|first|last|most important|least important)$/i.exec(rest))) {
     const to = /^(top|first|most important)$/i.test(m[1]) ? 'top' : 'bottom';
     return ok([{ type: 'rank', id, to }]);
+  }
+  if ((m = /^(?:(?:move|put|place)\s+)?(?:(up|higher|more\s+important|more\s+urgent|raise)|(down|lower|less\s+important|less\s+urgent))(?:\s+(?:by\s+)?(\d+)(?:\s+(?:places?|spots?|steps?))?)?$/i.exec(rest))) {
+    const n = m[3] ? parseInt(m[3], 10) : 1;
+    return ok([{ type: 'rank', id, ...(m[1] ? { up: n } : { down: n }) }]);
   }
   if ((m = /^(?:(?:move|put|place)\s+)?(?:to\s+(?:rank\s+|position\s+|place\s+)?|rank\s*:?\s*|position\s*:?\s*)#?(\d+)$/i.exec(rest))) {
     return ok([{ type: 'rank', id, to: parseInt(m[1], 10) }]);

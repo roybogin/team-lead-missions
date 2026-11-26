@@ -31,3 +31,8 @@ Outcome: "Open" buttons beside "Copy path" on links and note paths, and "Open in
 
 ## Guard against two edits of the same notes — 2026-11-25
 Outcome: the notes editor sends the text it started from; if an agent changed the notes meanwhile, the save is refused and the board shows both texts with three choices instead of overwriting. Built by a Sonnet agent. Checked: 130 tests and 28 browser checks pass; by hand, against a CRLF mission file, a stale save was refused with the agent's line still in the file, a save with the fresh text succeeded and kept CRLF and the header, and a save without `expect` still works. Unverified: the browser's own Back button with unsaved text, and the notice when the live connection is down.
+
+## Let GLM make every kind of change from one instruction — 2026-11-26
+Outcome: new change lines for removing a link (by name or number), adding, changing and removing work periods, adding and removing a mail (by its file or its original's name), attaching a saved `.msg`/`.eml` by path (`attach:`, inside any `apply` group, one undo removes the original too), replacing the notes and editing one place in them (`note edit: old => new`). `show --json` prints a mission exactly; `show` now names each mail file. DESIGN.md has the new `attach` change and the line forms; AGENT-GUIDE.md shows every line and a worked example of one dictated sentence turned into five lines in one `apply`.
+Checked: `node --test app/test/` — 139 pass. The guide test runs every guide command on the sample and a new test fails if any kind of change has no line in the guide. Ran the worked example by hand: all five changes applied, `check` OK.
+

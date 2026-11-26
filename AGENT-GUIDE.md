@@ -23,7 +23,7 @@ node app/missions.mjs --data "DATA_FOLDER" list --status blocked
 node app/missions.mjs --data "DATA_FOLDER" show M-008
 ```
 
-`list` prints position, id, status, length, people, due date and title, most important first. `list --all` adds done missions. `list --length long` filters by length.
+`list` prints position, id, status, length, people, due date and title, most important first. `list --all` adds done missions. `list --length long` filters by length. `show` prints one mission with its numbered periods and links, its mail files and its notes. `show M-008 --json` prints the same as JSON, when you want to read the fields exactly.
 Match the person's words to a title. If two titles could match, stop and ask which one. Do not pick.
 
 ## Step 2: the change lines
@@ -56,6 +56,34 @@ What each one means: move above or below another mission; to top, to bottom, or 
 - Use only people, dates and partners the person said. Never invent a deadline, a person, or a note. If a detail is missing, ask.
 - To mark a mission done, the person must have said so: `"M-007 done"`.
 
+## Periods, links, mails and notes
+
+Run `show` first: it prints the numbers of the periods and links (counted from 0), the file name of each mail, and the notes as they are.
+
+```
+node app/missions.mjs --data "DATA_FOLDER" show M-003
+node app/missions.mjs --data "DATA_FOLDER" show M-003 --json
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 link remove: Mission folder" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 link remove: 0" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 period add: 2026-11-19..2026-11-21" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 period 0: 2026-11-10..2026-11-17" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 period remove: 1" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 mail: Section 4 draft | Dana | 2026-11-24 | The draft is on the share." --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 mail remove: 2026-11-24-section-4-draft.md" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 attach: MAIL_FILE" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 note edit: She said end of next week. => She is out till Monday." --by glm
+```
+
+What each one means:
+
+- `link remove:` takes the link's name or its number.
+- `period add: from..to` adds a work period; `period 0: from..to` changes period 0; `period remove: 1` removes period 1. Always give the end date. When work is going on now, set the status to `working` instead; that opens the period by itself.
+- `mail: subject | sender | date | text` saves a mail the person dictates or pastes. Only the subject is needed; without a date it gets today's. Put the text on one line.
+- `mail remove:` takes the mail's file name from `show`, or the name of its original.
+- `attach:` saves a mail file the person gives you. `MAIL_FILE` stands for its full path, for example `C:\Users\<name>\Downloads\Reply.msg`. Only `.msg` and `.eml` files are taken.
+- `note edit: old text => new text` changes the one place where the old text appears. Copy the old text exactly from `show`. Nothing after `=>` deletes it. If the old text appears twice, the change is refused: quote more of the line.
+- To rewrite all the notes, the person must have asked for it: `notes replace: text` (see below).
+
 ## Several lines, one request
 
 When lines belong to one request, put them in one `apply`. They are applied together or not at all, and one `undo` reverses them together.
@@ -63,6 +91,22 @@ When lines belong to one request, put them in one `apply`. They are applied toge
 ```
 node app/missions.mjs --data "DATA_FOLDER" apply "M-002 above M-001" "M-002 status: blocked" "M-002 waiting on: Dana in Legal" --by glm
 ```
+
+## One sentence, several changes
+
+The person says: "Dana sent section 4 of the audit, so we're working on it again and not waiting for anyone. Put it above the certificates and add Yael."
+
+1. Find both missions with `list`: the audit is M-003, the certificates are M-001.
+2. Read the notes with `show M-003` and copy the sentence that is no longer true.
+3. Write one line per change and pass them all to one `apply`:
+
+```
+node app/missions.mjs --data "DATA_FOLDER" list
+node app/missions.mjs --data "DATA_FOLDER" show M-003
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 status: working" "M-003 waiting on: none" "M-003 above M-001" "M-003 add Yael" "M-003 note edit: Section 4 is waiting on Dana. She is out till Monday. => Section 4 arrived from Dana." --by glm
+```
+
+4. Report what the output says in one or two sentences: "The audit is being worked on, waits on nobody, is now second above the certificates, Yael is on it, and the notes say section 4 arrived."
 
 ## After a move
 
@@ -91,7 +135,10 @@ Create the mission first. The output says `created: M-016` (the number differs w
 node app/missions.mjs --data "DATA_FOLDER" apply "new: Clean the wiki" --by glm
 node app/missions.mjs --data "DATA_FOLDER" apply "new long: Rewrite the importer" --by glm
 node app/missions.mjs --data "DATA_FOLDER" apply "M-016 note: Start with the Finance pages." "M-016 note: Ask Yael about the old export." "M-016 due 2027-01-10" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-016 notes replace: Start with the Finance pages, then the old export." --by glm
 ```
+
+`notes replace:` throws away all the notes and keeps only the new text. Use it only when the person asked to rewrite the notes, and only after `show` so you know what goes away. To add more paragraphs after it, add `note:` lines in the same `apply`.
 
 A new mission is last in importance. Move it only if the person asks.
 

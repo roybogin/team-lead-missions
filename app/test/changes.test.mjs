@@ -336,3 +336,45 @@ test('notes without expect behaves as before', async () => {
   assert.deepEqual(r.lines, ['M-005 notes updated']);
   assert.equal(r.code, undefined);
 });
+
+test('link remove by name or target; refusals for none and several', async () => {
+  const dir = await freshCopy();
+  let r = await ok(dir, { type: 'link', id: 'M-003', remove: 'mission FOLDER' });
+  assert.deepEqual(r.lines, ['M-003 link removed: Mission folder']);
+  r = await ok(dir, { type: 'link', id: 'M-003', remove: 'https://intranet.example/audit/2025' });
+  assert.deepEqual(mission(r.state, 'M-003').links, []);
+  await refused(dir, { type: 'link', id: 'M-003', remove: 'Budget' }, /no link named "budget"/);
+  await ok(dir, [{ type: 'link', id: 'M-006', add: { name: 'Sheet', target: 'a' } }, { type: 'link', id: 'M-006', add: { name: 'sheet', target: 'b' } }]);
+  await refused(dir, { type: 'link', id: 'M-006', remove: 'Sheet' }, /2 links named "sheet"; remove one by its number/);
+});
+
+test('notes find and replace: one place only, empty replace deletes, line endings kept', async () => {
+  const dir = await freshCopy();
+  let r = await ok(dir, { type: 'notes', id: 'M-003', find: 'She said end of next week.', replace: 'She is out till Monday.' });
+  assert.deepEqual(r.lines, ['M-003 notes: She said end of next week. → She is out till Monday.']);
+  const notes = mission(r.state, 'M-003').notes;
+  assert.match(notes, /waiting on Dana\. She is out till Monday\.\n/);
+  assert.doesNotMatch(notes, /end of next week/);
+  r = await ok(dir, { type: 'notes', id: 'M-003', find: ' She is out till Monday.', replace: '' });
+  assert.match(r.lines[0], /→ removed$/);
+  assert.match(mission(r.state, 'M-003').notes, /- Section 4 is waiting on Dana\.\n/);
+  await refused(dir, { type: 'notes', id: 'M-003', find: 'not in there', replace: 'x' }, /do not contain "not in there"/);
+  await refused(dir, { type: 'notes', id: 'M-003', find: 'Section 4', replace: 'x' }, /more than once/);
+  await refused(dir, { type: 'notes', id: 'M-003', find: '  ', replace: 'x' }, /which text/);
+  const before = await read(dir, 'missions/M-003/mission.md');
+  await write(dir, 'missions/M-003/mission.md', before.replace(/\n/g, '\r\n'));
+  await ok(dir, { type: 'notes', id: 'M-003', find: 'Amir.\n- Section 4 is waiting', replace: 'Amir.\n- Section 4 waits' });
+  const after = await read(dir, 'missions/M-003/mission.md');
+  assert.match(after, /Amir\.\r\n- Section 4 waits/);
+  assert.doesNotMatch(after, /[^\r]\n/);
+});
+
+test('mail remove takes the name of the original too', async () => {
+  const dir = await freshCopy();
+  const r = await ok(dir, { type: 'mail', id: 'M-003', remove: '2026-11-09-questionnaire.eml' });
+  assert.deepEqual(r.lines, ['M-003 mail removed: Audit 2026: questionnaire attached']);
+  assert.equal(await exists(dir, 'missions/M-003/mails/2026-11-09-questionnaire.md'), false);
+  assert.equal(await exists(dir, 'missions/M-003/mails/2026-11-09-questionnaire.eml'), true);
+  await ok(dir, { type: 'mail', id: 'M-003', remove: '2026-11-12-audit-scope' });
+  await refused(dir, { type: 'mail', id: 'M-003', remove: 'other.msg' }, /has no mail other\.msg\.md/);
+});

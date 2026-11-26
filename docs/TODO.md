@@ -12,9 +12,9 @@ Order is priority: the top unblocked task is next. Done tasks live in TODO-ARCHI
 Asked 2026-11-25. Today "Change by text" only understands fixed phrasings; "M-009 is third priority" was refused. The text should go to GLM as a prompt, together with the current mission list, and GLM answers with change lines that the server checks and applies like any other change (logged as `glm`, undoable). It must work by title, with no mission number typed. Needed from the user: the way to call GLM from a program there — an HTTP address (and its format) or a command to run.
 Done when: typing "M-009 is third priority" and "make the audit more urgent than the certificates and note that Dana is out till Monday" on the board applies the right changes and shows the lines GLM produced; a prompt GLM cannot turn into valid lines changes nothing and says why; with GLM unreachable the box still accepts plain change lines.
 
-## Let GLM make every kind of change from one instruction
-Asked 2026-11-25: "tell him to change priority, length, add context and links by itself". The command line covers importance, status, length, people, deadline, notes and adding a link. Missing as change lines: removing a link, editing work periods, attaching a mail file, and replacing or editing existing notes. Add those, add a `show --json` so the agent reads a mission without guessing at the layout, and extend `AGENT-GUIDE.md` with one worked example where a single dictated sentence becomes several lines in one `apply`.
-Done when: every row of the "Change objects" table in DESIGN.md has a change line, the guide shows each, and the guide test runs them all.
+## Stop the board's "add period" from opening a period on a mission that is not being worked on
+Found 2026-11-26. The mission page's add-period button (`app/public/board.js`, `data-add-period`) sends an open period from today whatever the status, and `check` then reports "it has an open work period but is not being worked on". Either give the new period an end (today) unless the status is `working`, or offer "start working" instead.
+Done when: adding a period on a blocked mission from the board leaves `check` at OK, and the UI check covers it.
 
 ## Understand plain position phrases without GLM
 "M-009 is third priority" should work even when GLM is unreachable. Accept `priority 3`, `is third priority`, `3rd`, `#3`, `second most important`, and ordinal words up to twentieth. Shorten the "Not understood" message to three examples; the current one is too long to read.

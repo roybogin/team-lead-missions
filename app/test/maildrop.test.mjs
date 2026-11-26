@@ -198,3 +198,39 @@ test('a refused group writes no original: a mail change that fails leaves no fil
   // The ordinary change functions still work beside it.
   assert.equal((await applyChanges(dir, { type: 'rank', id: 'M-013', to: 'top' }, opts)).ok, true);
 });
+
+test('attach changes inside a group: original and mail saved with the other changes, one undo removes all', async () => {
+  const dir = await freshCopy();
+  const eml = await fs.readFile(path.join(FIX, 'plain-ascii.eml'));
+  const r = await applyChanges(dir, [
+    { type: 'new', title: 'Fix the printer' },
+    { type: 'attach', id: 'M-016', name: 'plain-ascii.eml', bytes: eml },
+    { type: 'attach', id: 'M-016', name: 'plain-ascii.eml', bytes: eml },
+    { type: 'set', id: 'M-016', field: 'status', value: 'blocked' },
+  ], opts);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(r.lines.slice(1, 3), ['M-016 mail added: Printer queue on floor 3', 'M-016 mail added: Printer queue on floor 3']);
+  const m = r.state.missions.find((x) => x.id === 'M-016');
+  assert.deepEqual(m.mails.map((x) => x.file).sort(), ['plain-ascii-2.eml', 'plain-ascii.eml']);
+  assert.ok(await exists(dir, 'missions/M-016/mails/plain-ascii-2.eml'));
+  const log = await logEntries(dir);
+  assert.deepEqual(Object.keys(log.at(-1).originals).sort(), ['missions/M-016/mails/plain-ascii-2.eml', 'missions/M-016/mails/plain-ascii.eml']);
+  assert.equal((await undoLast(dir, opts)).ok, true);
+  assert.equal(await exists(dir, 'missions/M-016'), false);
+  assert.equal((await checkData(dir)).ok, true);
+});
+
+test('attach refusals: no bytes (as JSON would bring), unknown mission, damaged file; nothing written', async () => {
+  const dir = await freshCopy();
+  const before = await tree(dir);
+  const eml = await fs.readFile(path.join(FIX, 'plain-ascii.eml'));
+  let r = await applyChanges(dir, [{ type: 'attach', id: 'M-003', name: 'a.eml', bytes: [...eml] }], opts);
+  assert.match(r.error, /needs the file itself/);
+  r = await applyChanges(dir, [{ type: 'attach', id: 'M-003', path: 'C:\\x.msg', name: 'x.msg' }], opts);
+  assert.match(r.error, /needs the file itself/);
+  r = await applyChanges(dir, [{ type: 'attach', id: 'M-099', name: 'a.eml', bytes: eml }], opts);
+  assert.match(r.error, /There is no mission M-099/);
+  r = await applyChanges(dir, [{ type: 'set', id: 'M-003', field: 'due', value: '2026-12-01' }, { type: 'attach', id: 'M-003', name: 'a.msg', bytes: Buffer.from('not a mail') }], opts);
+  assert.equal(r.ok, false);
+  assert.deepEqual(await tree(dir), before);
+});

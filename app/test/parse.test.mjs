@@ -35,6 +35,17 @@ test('every change line in DESIGN.md parses to the right change', () => {
     ['M-011 add Noa and Amir', [{ type: 'person', id: 'M-011', add: 'Noa' }, { type: 'person', id: 'M-011', add: 'Amir' }]],
     ['M-011 remove Noa', [{ type: 'person', id: 'M-011', remove: 'Noa' }]],
     ['M-006 link: Budget sheet | \\\\share\\budget.xlsx', [{ type: 'link', id: 'M-006', add: { name: 'Budget sheet', target: '\\\\share\\budget.xlsx' } }]],
+    ['M-006 link remove: Budget sheet', [{ type: 'link', id: 'M-006', remove: 'Budget sheet' }]],
+    ['M-006 link remove: 0', [{ type: 'link', id: 'M-006', remove: 0 }]],
+    ['M-006 period add: 2026-11-10..2026-11-18', [{ type: 'period', id: 'M-006', add: { from: '2026-11-10', to: '2026-11-18' } }]],
+    ['M-006 period add: 2026-11-25..', [{ type: 'period', id: 'M-006', add: { from: '2026-11-25', to: '' } }]],
+    ['M-006 period 0: 2026-11-10..2026-11-20', [{ type: 'period', id: 'M-006', set: { index: 0, from: '2026-11-10', to: '2026-11-20' } }]],
+    ['M-006 period remove: 0', [{ type: 'period', id: 'M-006', remove: 0 }]],
+    ['M-006 mail: Budget approved | Yael | 2026-11-20 | Finance approved the full amount.', [{ type: 'mail', id: 'M-006', add: { subject: 'Budget approved', from: 'Yael', date: '2026-11-20', body: 'Finance approved the full amount.\n' } }]],
+    ['M-006 mail remove: 2026-11-20-budget-approved.md', [{ type: 'mail', id: 'M-006', remove: '2026-11-20-budget-approved.md' }]],
+    ['M-006 attach: C:\\Users\\me\\Downloads\\Budget approved.msg', [{ type: 'attach', id: 'M-006', path: 'C:\\Users\\me\\Downloads\\Budget approved.msg', name: 'Budget approved.msg' }]],
+    ['M-006 notes replace: Only this text stays in the notes.', [{ type: 'notes', id: 'M-006', text: 'Only this text stays in the notes.\n' }]],
+    ['M-006 note edit: Dana is out => Dana is back', [{ type: 'notes', id: 'M-006', find: 'Dana is out', replace: 'Dana is back' }]],
     ['new: Clean the wiki', [{ type: 'new', title: 'Clean the wiki' }]],
     ['new long: Rewrite the importer', [{ type: 'new', title: 'Rewrite the importer', length: 'long' }]],
   ];
@@ -110,4 +121,27 @@ test('several lines parse into one group, and one bad line refuses the group', (
   const bad = parseChangeText('M-013 above M-009\nM-008 fly away');
   assert.equal(bad.ok, false);
   assert.match(bad.error, /^Line 2/);
+});
+
+test('the new kinds of line: aliases, a mail with only a subject, deleting by edit, and refusals', () => {
+  assert.deepEqual(one('M-006 remove link: Budget sheet'), [{ type: 'link', id: 'M-006', remove: 'Budget sheet' }]);
+  assert.deepEqual(one('M-006 add period: 2026-11-25..'), [{ type: 'period', id: 'M-006', add: { from: '2026-11-25', to: '' } }]);
+  assert.deepEqual(one('M-006 remove period 1'), [{ type: 'period', id: 'M-006', remove: 1 }]);
+  assert.deepEqual(one('M-006 remove mail: old.md'), [{ type: 'mail', id: 'M-006', remove: 'old.md' }]);
+  assert.deepEqual(one('M-006 mail: Only a subject'), [{ type: 'mail', id: 'M-006', add: { subject: 'Only a subject', from: '', date: '', body: '' } }]);
+  assert.equal(one('M-006 mail: S | F | 2026-11-20 | a | b')[0].add.body, 'a | b\n');
+  assert.deepEqual(one('M-006 note edit: Dana is out =>'), [{ type: 'notes', id: 'M-006', find: 'Dana is out', replace: '' }]);
+  assert.equal(one('M-006 note edit: a -> b => c => d')[0].find, 'a -> b');
+  assert.equal(one('M-006 note edit: a -> b => c => d')[0].replace, 'c => d');
+  assert.equal(one('M-006 attach: "C:\\x\\Reply.msg"')[0].path, 'C:\\x\\Reply.msg');
+  for (const [line, re] of [
+    ['M-006 note edit: no arrow here', /note edit: old text => new text/],
+    ['M-006 period add: 2026-11-10', /from\.\.to/],
+    ['M-006 period 0: soon', /from\.\.to/],
+    ['M-006 mail: | Yael', /needs a subject/],
+  ]) {
+    const r = parseChangeLine(line);
+    assert.equal(r.ok, false, line);
+    assert.match(r.error, re, line);
+  }
 });

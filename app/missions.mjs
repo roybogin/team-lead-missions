@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Command line for the mission board. See docs/DESIGN.md, "Command line".
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readState, applyChanges, undoLast, readLog, checkData, resolveDataDir } from './lib/store.mjs';
 import { backupIfDue } from './lib/backup.mjs';
@@ -9,7 +10,8 @@ import { normalizeId, STATUS_KEYS, LENGTH_KEYS, statusLabel, lengthLabel, status
 const USAGE = `Mission board command line
 
   node app/missions.mjs [--data <dir>] list [--status <s>] [--length <l>] [--all]
-  node app/missions.mjs [--data <dir>] show <id>
+  node app/missions.mjs [--data <dir>] show <id> [--json]
+  node app/missions.mjs [--data <dir>] find <words> ...
   node app/missions.mjs [--data <dir>] apply "<change line>" ["<change line>" ...] [--by <name>]
   node app/missions.mjs [--data <dir>] undo
   node app/missions.mjs [--data <dir>] log [-n <count>]
@@ -20,6 +22,9 @@ Examples of change lines (all lines of one apply call are one change group):
   apply "M-013 above M-009"
   apply "M-008 status: blocked" "M-008 waiting on: Dana in Legal"
   apply "new: Clean the wiki" --by glm
+  apply "M-003 attach: C:\\Users\\me\\Downloads\\Reply.msg" "M-003 note edit: end of next week => Monday"
+
+AGENT-GUIDE.md lists every kind of change line.
 
 backup copies the whole data folder to <backups>/<YYYY-MM-DD>/ once a day (default: a folder named backups beside the data folder, keeping 14).
 
@@ -38,12 +43,13 @@ function die(msg) {
 
 // Split argv into options and positional words. Options may appear anywhere.
 function parseArgs(argv) {
-  const opts = { all: false };
+  const opts = { all: false, json: false };
   const pos = [];
   const valued = { '--data': 'data', '--by': 'by', '--status': 'status', '--length': 'length', '-n': 'n', '--to': 'to', '--keep': 'keep' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--all') { opts.all = true; continue; }
+    if (a === '--json') { opts.json = true; continue; }
     const eq = /^(--[a-z]+)=(.*)$/s.exec(a);
     if (eq && valued[eq[1]]) { opts[valued[eq[1]]] = eq[2]; continue; }
     if (valued[a]) {
@@ -97,13 +103,14 @@ function cmdList(dataDir, opts) {
   });
 }
 
-async function cmdShow(dataDir, pos) {
+async function cmdShow(dataDir, pos, opts) {
   if (!pos[0]) throw new UsageError('Give a mission id, for example: show M-003.');
   const id = normalizeId(pos[0]);
   const state = await readState(dataDir);
   const m = state.missions.find((x) => x.id === id);
   if (!m) throw new UsageError(`There is no mission ${id}.`);
   const rank = state.order.indexOf(m.id);
+  if (opts.json) { out(JSON.stringify({ ...m, position: rank >= 0 ? rank + 1 : null }, null, 2)); return; }
   out(`${m.id}  ${m.title}`);
   out(`position: ${rank >= 0 ? rank + 1 + ' of ' + state.order.length : '- (done, not in the order)'}`);
   out(`status:   ${m.status} (${statusLabel(m.status)})`);
@@ -118,9 +125,64 @@ async function cmdShow(dataDir, pos) {
   out('links:' + (m.links.length ? '' : ' -'));
   m.links.forEach((l, i) => out(`  [${i}] ${l.name} | ${l.target}`));
   out('mails:' + (m.mails.length ? '' : ' -'));
-  for (const x of m.mails) out(`  ${x.date || '-'} | ${x.from || '-'} | ${x.subject || '(no subject)'} | ${x.file || x.name}`);
+  for (const x of m.mails) out(`  ${x.name} | ${x.date || '-'} | ${x.from || '-'} | ${x.subject || '(no subject)'}${x.file ? ' | original: ' + x.file : ''}`);
   out('notes:');
   out(m.notes == null || m.notes === '' ? '  -' : String(m.notes).replace(/\r\n?/g, '\n').replace(/\n+$/, ''));
+}
+
+const MAX_MAIL = 25 * 1024 * 1024; // as for a mail dropped on the board
+
+// The bytes of a mail file named by an "attach:" line.
+async function readMailFile(p) {
+  const abs = path.resolve(p);
+  let st;
+  try { st = await fs.stat(abs); } catch (e) {
+    throw new UsageError(e.code === 'ENOENT' ? `There is no file ${p}; give the full path of the saved mail.` : `Cannot read ${p}: ${e.message}`);
+  }
+  if (!st.isFile()) throw new UsageError(`${p} is not a file; give the full path of the saved mail.`);
+  if (st.size > MAX_MAIL) throw new UsageError(`${p} is larger than 25 MB; attach a smaller mail.`);
+  return { name: path.basename(abs), bytes: await fs.readFile(abs), path: undefined };
+}
+
+// Words that say nothing about which mission is meant.
+const FILLER = new Set('a an and about are for from in is it its mission missions my of on one or our task that the thing this to was we with'.split(' '));
+const MAX_FOUND = 8;
+
+// "The mission about X": every mission that mentions the words, best first.
+async function cmdFind(dataDir, pos) {
+  const words = [...new Set(pos.join(' ').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((x) => x.length > 1 && !FILLER.has(x)))];
+  if (!words.length) throw new UsageError('Give some words from the mission, for example: find audit.');
+  // "logins" finds "login", "started" finds "start": a word matches when its stem appears.
+  const stem = (x) => { const t = x.replace(/(?:ing|ed|es|s)$/, ''); return t.length >= 3 ? t : x; };
+  const state = await readState(dataDir);
+  const places = (m) => [
+    ['title', m.title],
+    ['people', m.people.join(' ')],
+    ['waiting', m.waiting],
+    ['partners', m.partners],
+    ['links', m.links.map((l) => l.name + ' ' + l.target).join(' ')],
+    ['notes', m.notes],
+    ['mails', m.mails.map((x) => [x.subject, x.from, x.body].join(' ')).join(' ')],
+  ];
+  const found = [];
+  for (const m of state.missions) {
+    const where = new Set();
+    let hits = 0, inTitle = 0;
+    for (const word of words) {
+      const at = places(m).filter(([, text]) => String(text || '').toLowerCase().includes(stem(word))).map(([name]) => name);
+      if (!at.length) continue;
+      hits++;
+      if (at[0] === 'title') inTitle++;
+      at.forEach((x) => where.add(x));
+    }
+    if (hits) found.push({ m, hits, inTitle, where: [...where], rank: state.order.indexOf(m.id) });
+  }
+  if (!found.length) { out(`No mission matches "${pos.join(' ')}".`); return; }
+  const order = (x) => (x.rank < 0 ? Infinity : x.rank);
+  found.sort((a, b) => b.hits - a.hits || b.inTitle - a.inTitle || order(a) - order(b) || (a.m.id < b.m.id ? -1 : 1));
+  const rows = found.slice(0, MAX_FOUND).map((x) => [x.rank < 0 ? '-' : String(x.rank + 1), x.m.id, x.m.status, x.m.title || '(no title)', `(${x.where.join(', ')})`]);
+  for (const l of table(rows)) out(l);
+  if (found.length > MAX_FOUND) out(`… and ${found.length - MAX_FOUND} more; add a word to narrow it.`);
 }
 
 async function cmdApply(dataDir, pos, opts) {
@@ -134,6 +196,7 @@ async function cmdApply(dataDir, pos, opts) {
     if (!r.ok) throw new UsageError(lines.length > 1 ? `Line ${i + 1} ("${lines[i]}"): ${r.error}` : r.error);
     changes.push(...r.changes);
   }
+  for (const c of changes) if (c.type === 'attach') Object.assign(c, await readMailFile(c.path));
   const r = await applyChanges(dataDir, changes, { by: opts.by || 'cli' });
   if (!r.ok) throw new UsageError(r.error);
   if (!r.lines.length) { out('Nothing changed.'); return; }
@@ -196,12 +259,13 @@ async function main(argv) {
   const { opts, pos } = parseArgs(argv);
   const cmd = pos.shift();
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') { out(USAGE); return; }
-  const known = ['list', 'show', 'apply', 'undo', 'log', 'check', 'backup'];
+  const known = ['list', 'show', 'find', 'apply', 'undo', 'log', 'check', 'backup'];
   if (!known.includes(cmd)) throw new UsageError(`"${cmd}" is not a command; use ${known.join(', ')} or help.`);
   const dataDir = resolveDataDir(opts.data);
   switch (cmd) {
     case 'list': return cmdList(dataDir, opts);
-    case 'show': return cmdShow(dataDir, pos);
+    case 'show': return cmdShow(dataDir, pos, opts);
+    case 'find': return cmdFind(dataDir, pos);
     case 'apply': return cmdApply(dataDir, pos, opts);
     case 'undo': return cmdUndo(dataDir, opts);
     case 'log': return cmdLog(dataDir, opts);
