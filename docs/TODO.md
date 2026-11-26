@@ -8,6 +8,18 @@ purpose: actionable task backlog — grep '^## ' for the index
 
 Order is priority: the top unblocked task is next. Done tasks live in TODO-ARCHIVE.md. The contract for all of them is [DESIGN.md](DESIGN.md).
 
+## Send the board's text box to GLM (blocked: user — how is GLM called on the work machine?)
+Asked 2026-11-25. Today "Change by text" only understands fixed phrasings; "M-009 is third priority" was refused. The text should go to GLM as a prompt, together with the current mission list, and GLM answers with change lines that the server checks and applies like any other change (logged as `glm`, undoable). It must work by title, with no mission number typed. Needed from the user: the way to call GLM from a program there — an HTTP address (and its format) or a command to run.
+Done when: typing "M-009 is third priority" and "make the audit more urgent than the certificates and note that Dana is out till Monday" on the board applies the right changes and shows the lines GLM produced; a prompt GLM cannot turn into valid lines changes nothing and says why; with GLM unreachable the box still accepts plain change lines.
+
+## Let GLM make every kind of change from one instruction
+Asked 2026-11-25: "tell him to change priority, length, add context and links by itself". The command line covers importance, status, length, people, deadline, notes and adding a link. Missing as change lines: removing a link, editing work periods, attaching a mail file, and replacing or editing existing notes. Add those, add a `show --json` so the agent reads a mission without guessing at the layout, and extend `AGENT-GUIDE.md` with one worked example where a single dictated sentence becomes several lines in one `apply`.
+Done when: every row of the "Change objects" table in DESIGN.md has a change line, the guide shows each, and the guide test runs them all.
+
+## Understand plain position phrases without GLM
+"M-009 is third priority" should work even when GLM is unreachable. Accept `priority 3`, `is third priority`, `3rd`, `#3`, `second most important`, and ordinal words up to twentieth. Shorten the "Not understood" message to three examples; the current one is too long to read.
+Done when: parse tests cover those phrasings and the message fits on two lines of the board.
+
 ## First run on the work machine (blocked: user)
 Nothing has run on Windows yet. Carry the repository in, double-click `start.cmd`, and tell me what happens. Things to try, in order: the board opens with an empty data folder; create a mission and drag it; point the agent there at `AGENT-GUIDE.md` and dictate one change; drag a mail straight out of Outlook onto the board (whether Outlook hands the browser a file is the one thing that could not be tested); drag a saved `.msg` from Explorer as the fallback; press "Open" on a link to a file on a share and on a mail original (opening goes through `explorer.exe`, untested).
 Done when: each of those six has a yes or a described failure.
