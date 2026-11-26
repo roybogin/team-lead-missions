@@ -175,7 +175,7 @@ async function cmdFind(dataDir, pos) {
       if (at[0] === 'title') inTitle++;
       at.forEach((x) => where.add(x));
     }
-    if (hits) found.push({ m, hits, inTitle, where: [...where], rank: state.order.indexOf(m.id) });
+    if (hits) found.push({ m, hits, inTitle, where: places(m).map(([name]) => name).filter((x) => where.has(x)), rank: state.order.indexOf(m.id) });
   }
   if (!found.length) { out(`No mission matches "${pos.join(' ')}".`); return; }
   const order = (x) => (x.rank < 0 ? Infinity : x.rank);

@@ -204,3 +204,20 @@ test('apply attach: reads the file by path; a missing file changes nothing', asy
   assert.match(r.err, /There is no file .*missing; give the full path/);
   assert.deepEqual(await tree(d), before);
 });
+
+test('find: plain words to missions, best first, with where they matched', async () => {
+  const d = await freshCopy();
+  let ls = lines(run(['--data', d, 'find', 'the', 'certificates', 'mission']).out);
+  assert.deepEqual(ls, ['2  M-001  start  Renew the build server certificates  (title)']);
+  ls = lines(run(['--data', d, 'find', 'the thing with Yael about logins']).out);
+  assert.match(ls[0], /^7\s+M-005\s+partial\s+Fix the flaky login test\s+\(title, people, notes\)$/);
+  assert.ok(ls.length > 1 && ls.length <= 8);
+  assert.match(lines(run(['--data', d, 'find', 'dana']).out)[0], /M-003 .*\(waiting, notes, mails\)$/);
+  assert.match(lines(run(['--data', d, 'find', 'archive']).out)[0], /^-\s+M-015\s+done/);
+  let r = run(['--data', d, 'find', 'printer']);
+  assert.equal(r.code, 0);
+  assert.equal(r.out, 'No mission matches "printer".\n');
+  r = run(['--data', d, 'find', 'the', 'mission']);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /Give some words/);
+});

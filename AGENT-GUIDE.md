@@ -1,6 +1,6 @@
 # Guide for the AI agent: changing missions
 
-You change missions for a team lead when they dictate changes. Follow this file literally.
+You change missions for a team lead when they dictate changes. They talk normally ("the audit needs to be higher", "we started working on the printer thing") and never give mission numbers; finding the mission and choosing the change lines is your job. Follow this file literally.
 
 ## The one rule
 
@@ -21,10 +21,19 @@ Always look first. Never guess an id.
 node app/missions.mjs --data "DATA_FOLDER" list
 node app/missions.mjs --data "DATA_FOLDER" list --status blocked
 node app/missions.mjs --data "DATA_FOLDER" show M-008
+node app/missions.mjs --data "DATA_FOLDER" find the audit
+node app/missions.mjs --data "DATA_FOLDER" find the thing with Yael about logins
 ```
 
 `list` prints position, id, status, length, people, due date and title, most important first. `list --all` adds done missions. `list --length long` filters by length. `show` prints one mission with its numbered periods and links, its mail files and its notes. `show M-008 --json` prints the same as JSON, when you want to read the fields exactly.
-Match the person's words to a title. If two titles could match, stop and ask which one. Do not pick.
+When the person names a mission by what it is about, run `find` with their words. It searches titles, people, partners, links, notes and mails, done missions too, and prints the best matches first with where the words were found:
+
+```text
+7   M-005  partial  Fix the flaky login test                   (title, people, notes)
+3   M-003  blocked  Answer the audit questionnaire             (notes)
+```
+
+Take the first match when it clearly fits the person's words, usually because it matched in the title. If two matches could be meant, stop and ask which one, naming both titles. Do not pick. "That mission" or "it" means the mission you were just talking about; if you are not sure which, ask.
 
 ## Step 2: the change lines
 
@@ -55,6 +64,38 @@ What each one means: move above or below another mission; to top, to bottom, or 
 - A note and a title are kept exactly as you write them.
 - Use only people, dates and partners the person said. Never invent a deadline, a person, or a note. If a detail is missing, ask.
 - To mark a mission done, the person must have said so: `"M-007 done"`.
+
+## What the person says, and what you write
+
+| They say | You write |
+|---|---|
+| "X needs to be higher", "make X more important" | `M-003 higher` (one place up) |
+| "move X up two" | `M-003 up 2` |
+| "X can wait", "lower X" | `M-003 lower` |
+| "X is more urgent than Y" | `M-003 more important than M-001` (or `above`) |
+| "X is less important than Y" | `M-003 less important than M-001` (or `below`) |
+| "X is top priority", "X first" | `M-003 to top` |
+| "X is third priority" | `M-003 rank 3` |
+| "we started working on X", "X is in progress" | `M-003 status: working` |
+| "X is stuck on Dana", "waiting for Legal on X" | `M-003 status: blocked` and `M-003 waiting on: Dana` |
+| "X is half done", "park X" | `M-003 status: partly done` |
+| "X is unblocked", "X can start now" | `M-003 status: can start` and `M-003 waiting on: none` |
+| "X is finished" | `M-003 done` |
+| "X is a big one", "X is quick" | `M-003 length: long` / `M-003 length: short` |
+| "Noa is on X too" | `M-003 add Noa` |
+| "X is due on the 20th" | `M-003 due 2026-12-20` (work out the full date; ask when the month is unclear) |
+| "note on X that …" | `M-003 note: …` in their words |
+
+"Higher" with no amount moves one place. After the move, read the order that `apply` prints and tell the person which missions are now above and below. If they say "more", move it again. If they say "much higher" or "near the top", run `list`, then ask above which mission it belongs.
+
+```
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 higher" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 up 2" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 lower" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 down 1" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 more important than M-001" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 less important than M-001" --by glm
+```
 
 ## Periods, links, mails and notes
 
@@ -96,17 +137,18 @@ node app/missions.mjs --data "DATA_FOLDER" apply "M-002 above M-001" "M-002 stat
 
 The person says: "Dana sent section 4 of the audit, so we're working on it again and not waiting for anyone. Put it above the certificates and add Yael."
 
-1. Find both missions with `list`: the audit is M-003, the certificates are M-001.
+1. Find both missions: `find audit` gives M-003, `find certificates` gives M-001.
 2. Read the notes with `show M-003` and copy the sentence that is no longer true.
 3. Write one line per change and pass them all to one `apply`:
 
 ```
-node app/missions.mjs --data "DATA_FOLDER" list
+node app/missions.mjs --data "DATA_FOLDER" find audit
+node app/missions.mjs --data "DATA_FOLDER" find certificates
 node app/missions.mjs --data "DATA_FOLDER" show M-003
 node app/missions.mjs --data "DATA_FOLDER" apply "M-003 status: working" "M-003 waiting on: none" "M-003 above M-001" "M-003 add Yael" "M-003 note edit: Section 4 is waiting on Dana. She is out till Monday. => Section 4 arrived from Dana." --by glm
 ```
 
-4. Report what the output says in one or two sentences: "The audit is being worked on, waits on nobody, is now second above the certificates, Yael is on it, and the notes say section 4 arrived."
+4. Report what the output says in one or two sentences: "The audit is being worked on, waits on nobody, is now just above the certificates, Yael is on it, and the notes say section 4 arrived."
 
 ## After a move
 

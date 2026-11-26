@@ -8,8 +8,8 @@ purpose: actionable task backlog — grep '^## ' for the index
 
 Order is priority: the top unblocked task is next. Done tasks live in TODO-ARCHIVE.md. The contract for all of them is [DESIGN.md](DESIGN.md).
 
-## Send the board's text box to GLM (blocked: user — how is GLM called on the work machine?)
-Asked 2026-11-25. Today "Change by text" only understands fixed phrasings; "M-009 is third priority" was refused. The text should go to GLM as a prompt, together with the current mission list, and GLM answers with change lines that the server checks and applies like any other change (logged as `glm`, undoable). It must work by title, with no mission number typed. Needed from the user: the way to call GLM from a program there — an HTTP address (and its format) or a command to run.
+## Send the board's text box to GLM (blocked: user — still wanted?)
+Asked 2026-11-25. Answered 2026-11-26: GLM runs in a full agent front-end (T3 or a terminal) and changes missions through the command line, so plain speech already works there (see AGENT-GUIDE.md). Open question: is the board's own text box still worth sending to GLM, for example by running the agent's command line non-interactively, or is talking to GLM in T3 enough? Today "Change by text" only understands fixed phrasings; "M-009 is third priority" was refused. The text should go to GLM as a prompt, together with the current mission list, and GLM answers with change lines that the server checks and applies like any other change (logged as `glm`, undoable). It must work by title, with no mission number typed. Needed from the user: the way to call GLM from a program there — an HTTP address (and its format) or a command to run.
 Done when: typing "M-009 is third priority" and "make the audit more urgent than the certificates and note that Dana is out till Monday" on the board applies the right changes and shows the lines GLM produced; a prompt GLM cannot turn into valid lines changes nothing and says why; with GLM unreachable the box still accepts plain change lines.
 
 ## Stop the board's "add period" from opening a period on a mission that is not being worked on
@@ -17,7 +17,7 @@ Found 2026-11-26. The mission page's add-period button (`app/public/board.js`, `
 Done when: adding a period on a blocked mission from the board leaves `check` at OK, and the UI check covers it.
 
 ## Understand plain position phrases without GLM
-"M-009 is third priority" should work even when GLM is unreachable. Accept `priority 3`, `is third priority`, `3rd`, `#3`, `second most important`, and ordinal words up to twentieth. Shorten the "Not understood" message to three examples; the current one is too long to read.
+"M-009 is third priority" should work even when GLM is unreachable. Already done: `higher`, `lower`, `up 2`, `more important than M-001`. Still to accept `priority 3`, `is third priority`, `3rd`, `#3`, `second most important`, and ordinal words up to twentieth. Shorten the "Not understood" message to three examples; the current one is too long to read.
 Done when: parse tests cover those phrasings and the message fits on two lines of the board.
 
 ## Make the browser checks steady on a busy machine
