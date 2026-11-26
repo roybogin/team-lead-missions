@@ -20,6 +20,10 @@ Done when: adding a period on a blocked mission from the board leaves `check` at
 "M-009 is third priority" should work even when GLM is unreachable. Accept `priority 3`, `is third priority`, `3rd`, `#3`, `second most important`, and ordinal words up to twentieth. Shorten the "Not understood" message to three examples; the current one is too long to read.
 Done when: parse tests cover those phrasings and the message fits on two lines of the board.
 
+## Make the browser checks steady on a busy machine
+Found 2026-11-26. `node app/test/ui-check.mjs` failed about one run in five while other programs loaded the machine, each time on a different check (16 timed out waiting for a new title on a card; 17 counted extra refused requests). Check 6 had a real race, now fixed; the others look like waits that are too short.
+Done when: twenty runs in a row pass with the machine under load.
+
 ## First run on the work machine (blocked: user)
 Nothing has run on Windows yet. Carry the repository in, double-click `start.cmd`, and tell me what happens. Things to try, in order: the board opens with an empty data folder; create a mission and drag it; point the agent there at `AGENT-GUIDE.md` and dictate one change; drag a mail straight out of Outlook onto the board (whether Outlook hands the browser a file is the one thing that could not be tested); drag a saved `.msg` from Explorer as the fallback; press "Open" on a link to a file on a share and on a mail original (opening goes through `explorer.exe`, untested).
 Done when: each of those six has a yes or a described failure.

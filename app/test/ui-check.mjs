@@ -238,6 +238,8 @@ check('6 text change: "M-010 to top" works, nonsense changes nothing', async () 
   await typeInto('#cmdtext', 'M-010 to top');
   await enter();
   await waitDisk(async () => (await disk.order())[0] === 'M-010', 4000, 'M-010 first in order.txt');
+  // The file is written before the page gets the answer, so wait for the message.
+  await waitFor(`document.getElementById('msg').textContent.length > 0`, 3000, 'a message after the change').catch(() => {});
   const okMsg = await ev(`({cls: document.getElementById('msg').className, text: document.getElementById('msg').textContent})`);
   must(/\bok\b/.test(okMsg.cls) && okMsg.text.includes('M-010'), `message after success: "${okMsg.text}" (${okMsg.cls})`);
   await shot('text-change');
