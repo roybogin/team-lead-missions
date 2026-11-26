@@ -86,8 +86,10 @@ async function ev(expr) {
   if (r.exceptionDetails) throw new Error('Page script failed: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text));
   return r.result.value;
 }
+// A wait ends as soon as its condition holds, so a generous floor costs nothing and survives a busy machine.
+const PATIENCE = 12000;
 async function waitFor(expr, ms = 4000, what = expr) {
-  const end = Date.now() + ms;
+  const end = Date.now() + Math.max(ms, PATIENCE);
   for (;;) {
     let v; try { v = await ev(expr); } catch { v = false; }
     if (v) return v;
@@ -96,7 +98,7 @@ async function waitFor(expr, ms = 4000, what = expr) {
   }
 }
 async function waitDisk(fn, ms = 4000, what = 'the files') {
-  const end = Date.now() + ms;
+  const end = Date.now() + Math.max(ms, PATIENCE);
   for (;;) {
     let v; try { v = await fn(); } catch { v = false; }
     if (v) return v;

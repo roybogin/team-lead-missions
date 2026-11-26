@@ -45,3 +45,6 @@ Outcome: "M-009 is third priority", `priority 3`, `3rd`, `#3`, "second most impo
 
 ## Stop "add period" from opening a period on a mission nobody works on — 2026-11-26
 Outcome: the board's "Add a period" sends a one-day period unless the mission is being worked on with none open, and the change engine itself now refuses an open period on a mission that is not `working`, so no caller can write what `check` reports as a problem. Built by a Sonnet agent. Checked: 29 browser checks pass twice, including a new one that adds a period on a blocked mission and runs `check`; by hand, an open period on a blocked mission and a second open one on a working mission were refused with sentences and the files stayed clean. Not shown: that the new browser check fails on the old board.
+
+## Make the browser checks steady on a busy machine — 2026-11-26
+Outcome: check 6 read the confirmation before the page had the server's answer and now waits for it; the failure of check 17 was a consequence of that one; every wait in `ui-check.mjs` now lasts at least 12 seconds before giving up, which costs nothing when the condition holds. Checked: twenty runs, five at a time to load the machine, all passed 29 of 29.
