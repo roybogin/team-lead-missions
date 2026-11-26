@@ -30,9 +30,7 @@ const FIELD_NAMES = { waiting: 'waiting on', due: 'deadline' };
 const NONE = /^(none|no|nothing|empty|-|clear)$/i;
 const CHANGE_TYPES = ['set', 'move', 'rank', 'person', 'note', 'notes', 'period', 'link', 'mail', 'new'];
 
-const EXAMPLES = 'Try: M-013 above M-009, M-010 to top, M-008 can start, M-008 status: blocked -> can start, ' +
-  'M-006 medium, M-006 due 2026-12-20, M-006 note: talk to Dana first, M-011 add Noa, ' +
-  'M-006 link: Budget sheet | \\\\share\\budget.xlsx, new: Clean the wiki.';
+const EXAMPLES = 'Try: M-013 above M-009, M-010 to top, M-009 priority 3.';
 
 // ---- state ----
 
@@ -299,8 +297,13 @@ const ops = {
       return { from, to };
     };
     const norm = (v) => (v == null ? '' : String(v).trim());
+    // `check` reports an open period on a mission that is not being worked on, so it is never written.
+    const notOpen = (np) => {
+      if (!np.to && statusOf(m) !== 'working') refuse(`${m.id} is not being worked on, so its work period needs an end date; set it to working first to leave one open.`);
+    };
     if (given[0] === 'add') {
       const np = check(norm(c.add.from), norm(c.add.to));
+      notOpen(np);
       p.periods.push(np);
       if (!np.to && p.periods.filter((x) => !x.to).length > 1) refuse(`${m.id} already has an open work period; close it first.`);
       lines.push(`${m.id} work period added ${F.formatPeriod(np)}`);
@@ -309,6 +312,7 @@ const ops = {
       const old = p.periods[i];
       const np = check(c.set.from !== undefined ? norm(c.set.from) : old.from, c.set.to !== undefined ? norm(c.set.to) : old.to);
       if (np.from === old.from && np.to === old.to) return;
+      notOpen(np);
       p.periods[i] = np;
       if (p.periods.filter((x) => !x.to).length > 1) refuse(`${m.id} already has an open work period; close it first.`);
       lines.push(`${m.id} work period: ${F.formatPeriod(old)} → ${F.formatPeriod(np)}`);
@@ -486,6 +490,23 @@ function statusOrLength(text, id) {
   return null;
 }
 
+const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth',
+  'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth', 'twentieth'];
+const ORDINAL = '(\\d+(?:st|nd|rd|th)|' + ORDINALS.join('|') + ')';
+const ordinalValue = (w) => { const i = ORDINALS.indexOf(w.toLowerCase()); return i >= 0 ? i + 1 : parseInt(w, 10); };
+const LEAD = '(?:(?:move\\s+(?:it\\s+)?to|make\\s+it|should\\s+be|is|to)\\s+)?(?:the\\s+)?';
+// "priority 3", "third priority", "3rd", "#3", "number 3", "second most important", "top priority", "last" -> 'top', 'bottom', a 1-based position, or null.
+function positionPhrase(rest) {
+  let m;
+  if ((m = new RegExp('^' + LEAD + '(?:top\\s+priority|highest\\s+priority|most\\s+important|top\\s+importance)$', 'i').exec(rest))) return 'top';
+  if ((m = new RegExp('^' + LEAD + '(?:lowest\\s+priority|least\\s+important|last|bottom\\s+priority)$', 'i').exec(rest))) return 'bottom';
+  const num = (s) => { const n = ordinalValue(s); return n >= 1 ? n : null; };
+  if ((m = new RegExp('^' + LEAD + '(?:priority|importance|number|no\\.?|rank|position)\\s*:?\\s*#?(\\d+)$', 'i').exec(rest))) return num(m[1]);
+  if ((m = new RegExp('^' + LEAD + '#(\\d+)$', 'i').exec(rest))) return num(m[1]);
+  if ((m = new RegExp('^' + LEAD + '(?:number\\s+)?' + ORDINAL + '(?:\\s+(?:priority|most\\s+important|in\\s+importance|in\\s+priority))?$', 'i').exec(rest))) return num(m[1]);
+  return null;
+}
+
 // Parse one change line. Returns { ok: true, changes: [...] } or { ok: false, error }.
 // With a state, ids that do not exist are refused here already.
 export function parseChangeLine(text, state) {
@@ -582,6 +603,9 @@ export function parseChangeLine(text, state) {
     const n = m[3] ? parseInt(m[3], 10) : 1;
     return ok([{ type: 'rank', id, ...(m[1] ? { up: n } : { down: n }) }]);
   }
+  // Plain position phrases: "is third priority", "priority 3", "#3", "second most important", "top priority", "last".
+  const pos = positionPhrase(rest);
+  if (pos) return ok([{ type: 'rank', id, to: pos }]);
   if ((m = /^(?:(?:move|put|place)\s+)?(?:to\s+(?:rank\s+|position\s+|place\s+)?|rank\s*:?\s*|position\s*:?\s*)#?(\d+)$/i.exec(rest))) {
     return ok([{ type: 'rank', id, to: parseInt(m[1], 10) }]);
   }

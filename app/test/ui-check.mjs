@@ -12,6 +12,7 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../server.mjs';
+import { checkData } from '../lib/store.mjs';
 import { buildMsg } from './cfb.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -674,6 +675,21 @@ check('28 Back to board: with a conflict it stays and shows the choice; without 
   await click('[data-back]');
   await waitFor(`document.getElementById('pageview').hidden`, 4000, 'the board after Back');
   await waitDisk(async () => (await notesOf('M-007')).includes('Person text G.'), 4000, 'the text saved by Back');
+});
+
+check('29 add a period on a blocked mission: it is a closed one-day period and `check` stays OK', async () => {
+  if (!(await ev(`document.getElementById('pageview').hidden`))) { await click('[data-back]'); await waitFor(`document.getElementById('pageview').hidden`); }
+  await click('.card[data-id="M-012"]');
+  await waitFor(`!document.getElementById('pageview').hidden && document.querySelector('[data-add-period]')`);
+  must(headerValue(await disk.mission('M-012'), 'status') === 'blocked', 'M-012 is not blocked');
+  await click('[data-add-period]');
+  await waitFor(`document.querySelectorAll('.period').length === 1`, 4000, 'one period on the page');
+  const today = await ev(`(() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })()`);
+  await waitDisk(async () => headerValue(await disk.mission('M-012'), 'periods') === `${today}..${today}`, 4000, `periods: ${today}..${today}`);
+  const r = await checkData(dataDir);
+  must(r.ok, 'check reports: ' + r.problems.join(' | '));
+  await click('[data-back]');
+  await waitFor(`document.getElementById('pageview').hidden`);
 });
 
 check('17 no page exceptions or console errors', async () => {

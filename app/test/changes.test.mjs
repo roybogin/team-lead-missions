@@ -167,6 +167,22 @@ test('period: add, set and remove', async () => {
   await refused(dir, { type: 'period', id: 'M-013', remove: 4 }, /no work period number 4/);
 });
 
+test('period: an open period is refused on a mission that is not being worked on', async () => {
+  const dir = await freshCopy();
+  const open = /is not being worked on, so its work period needs an end date/;
+  await refused(dir, { type: 'period', id: 'M-012', add: { from: '2026-11-26', to: '' } }, open);
+  assert.equal(await read(dir, 'missions/M-012/mission.md'), await read(await freshCopy(), 'missions/M-012/mission.md'));
+  // a closed one-day period is fine, and so is reopening it only on a working mission
+  let r = await ok(dir, { type: 'period', id: 'M-012', add: { from: '2026-11-26', to: '2026-11-26' } });
+  assert.deepEqual(mission(r.state, 'M-012').periods, [{ from: '2026-11-26', to: '2026-11-26' }]);
+  await refused(dir, { type: 'period', id: 'M-012', set: { index: 0, to: '' } }, open);
+  // closing the open period of a working mission, then adding a closed one, stays allowed
+  r = await ok(dir, { type: 'period', id: 'M-002', add: { from: '2026-11-26', to: '2026-11-26' } });
+  assert.equal(mission(r.state, 'M-002').periods.length, 2);
+  // a status change and a period in one group: working opens its own period, a second open one is refused
+  await refused(dir, [{ type: 'set', id: 'M-013', field: 'status', value: 'working' }, { type: 'period', id: 'M-013', add: { from: '2026-11-26', to: '' } }], /already has an open work period/);
+});
+
 test('link: add and remove', async () => {
   const dir = await freshCopy();
   let r = await ok(dir, { type: 'link', id: 'M-003', add: { name: 'Budget sheet', target: '\\\\share\\budget.xlsx' } });
@@ -377,4 +393,24 @@ test('mail remove takes the name of the original too', async () => {
   assert.equal(await exists(dir, 'missions/M-003/mails/2026-11-09-questionnaire.eml'), true);
   await ok(dir, { type: 'mail', id: 'M-003', remove: '2026-11-12-audit-scope' });
   await refused(dir, { type: 'mail', id: 'M-003', remove: 'other.msg' }, /has no mail other\.msg\.md/);
+});
+
+test('rank up and down: by places, stopping at the ends; refusals', async () => {
+  const dir = await freshCopy();
+  let r = await ok(dir, { type: 'rank', id: 'M-003', up: 1 });
+  assert.deepEqual(r.lines, ['M-003 up 1']);
+  assert.deepEqual((await order(dir)).slice(0, 3), ['M-009', 'M-003', 'M-001']);
+  r = await ok(dir, { type: 'rank', id: 'M-003', up: 5 });
+  assert.deepEqual(r.lines, ['M-003 up 1']);
+  assert.equal((await order(dir))[0], 'M-003');
+  r = await ok(dir, { type: 'rank', id: 'M-003', up: 1 });
+  assert.deepEqual(r.lines, []);
+  r = await ok(dir, { type: 'rank', id: 'M-003', down: 2 });
+  assert.deepEqual(r.lines, ['M-003 down 2']);
+  assert.equal((await order(dir))[2], 'M-003');
+  r = await ok(dir, { type: 'rank', id: 'M-003', down: 99 });
+  assert.equal((await order(dir)).at(-1), 'M-003');
+  await refused(dir, { type: 'rank', id: 'M-003', up: 0 }, /not a number of places/);
+  await refused(dir, { type: 'rank', id: 'M-003', up: 1, down: 1 }, /not both/);
+  await refused(dir, { type: 'rank', id: 'M-015', up: 1 }, /is done/);
 });

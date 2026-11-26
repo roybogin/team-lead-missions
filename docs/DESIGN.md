@@ -102,7 +102,7 @@ Every modification goes through one function that takes a list of changes, check
 | `person` | `id`, `add` or `remove` (a name) | Add or remove one person. |
 | `note` | `id`, `text` | Append text to the notes on a new line. |
 | `notes` | `id`, `text`, optional `expect`; or `id`, `find`, `replace` | Replace the whole notes, or replace the one place where `find` appears (refused when it appears nowhere or more than once; an empty `replace` deletes it). With `expect` (the text the editor started from), refuse if the notes changed meanwhile; the refusal carries `code: "notes-changed"` and the current `notes`, which the server passes through in its 400 answer. Line endings and trailing whitespace are ignored in the comparison. |
-| `period` | `id`, `add` `{from,to}` or `set` `{index,from,to}` or `remove` `index` | Edit the work periods. |
+| `period` | `id`, `add` `{from,to}` or `set` `{index,from,to}` or `remove` `index` | Edit the work periods. An open period (no end) is refused on a mission that is not `working`, and a second open period is refused: `check` reports both, so they are never written. |
 | `link` | `id`, `add` `{name,target}` or `remove` (index, or a name or target) | Edit links. A name matches regardless of case; it is refused when it matches no link or several. |
 | `mail` | `id`, `add` `{subject,from,date,body,file?}` or `remove` (file name of the `.md` or of the original) | Add or remove a mail file. |
 | `attach` | `id`, `name`, `bytes` | Attach a mail file (`.msg` or `.eml`): its original is saved beside a mail file read from it, as for a dropped mail. Only for callers inside the program (the command line, the drop routes); `bytes` must be a byte array, so the JSON of `/api/apply` cannot carry one. |
@@ -112,6 +112,7 @@ Rules that follow a status change:
 
 - Entering `working` opens a period starting today, unless one is open.
 - Leaving `working` closes the open period today.
+- The board's "Add a period" sends an open period from today only for a `working` mission with none open; otherwise it sends a one-day period (today..today) to edit.
 - Entering `done` removes the mission from the order; leaving `done` appends it.
 
 Validation: the id exists, the field and value are allowed, dates are real dates, `move` targets an open mission other than itself. Errors are sentences a person can act on ("There is no mission M-099.").
@@ -123,6 +124,7 @@ The text form a person types in the board and an agent passes to the command lin
 ```
 M-013 above M-009            M-013 below M-009          M-013 move above M-009
 M-010 to top                 M-010 to bottom            M-010 rank 3
+M-010 priority 3             M-010 is third priority    M-010 #3     M-010 top priority    M-010 last
 M-010 up 2                   M-010 higher               M-010 down 1     M-010 lower
 M-013 more important than M-009                         M-013 less important than M-009
 M-008 can start              M-008 status: blocked      M-008 done
@@ -146,9 +148,9 @@ M-006 note edit: Dana is out => Dana is back
 new: Clean the wiki          new long: Rewrite the importer
 ```
 
-`higher`, `more important` and `up` without a number mean one place; `lower`, `less important` and `down` the same downwards. Indexes of periods and links count from 0, as `show` prints them. In `mail:`, the fields are subject, sender, date and text, separated by `|`; only the subject is needed, a missing date is today, and the text after the third `|` is kept exactly. `note edit:` splits at the first ` => `; nothing after it deletes the found text. `attach:` takes a full path; the command line reads the file, the board's text box refuses it.
+Position phrases mean the same as `rank`: "priority 3", "importance 3", "number 3", "#3", "third", "3rd", "third priority", "second most important", "third in importance" (ordinal words first to twentieth, or numbers with st, nd, rd, th), optionally after "is", "to", "move to", "make it" or "should be"; "top priority", "highest priority" and "the most important" mean the top, "lowest priority", "least important" and "last" the bottom. A bare number alone is not understood. `higher`, `more important` and `up` without a number mean one place; `lower`, `less important` and `down` the same downwards. Indexes of periods and links count from 0, as `show` prints them. In `mail:`, the fields are subject, sender, date and text, separated by `|`; only the subject is needed, a missing date is today, and the text after the third `|` is kept exactly. `note edit:` splits at the first ` => `; nothing after it deletes the found text. `attach:` takes a full path; the command line reads the file, the board's text box refuses it.
 
-Parsing is forgiving about case, id spelling, and a trailing comma or full stop on commands; the text of a note, a title or a new mission is kept exactly as typed. Status words accepted: can start / ready / not started / unblocked; working / being worked on / in progress / started; partly done / partial / parked / paused; blocked / waiting; done / finished / closed. A line that cannot be understood returns an error with examples and changes nothing.
+Parsing is forgiving about case, id spelling, and a trailing comma or full stop on commands; the text of a note, a title or a new mission is kept exactly as typed. Status words accepted: can start / ready / not started / unblocked; working / being worked on / in progress / started; partly done / partial / parked / paused; blocked / waiting; done / finished / closed. A line that cannot be understood returns a short error with three examples and changes nothing.
 
 Each applied change is described by one line in the log's `lines`, in the canonical form shown in the JSON example above (`M-013 status: Can start → Blocked on someone`, `M-013 move above M-008`, `M-011 who+: Noa`, `M-006 note+: …`, `M-005 work started 2026-11-25`).
 

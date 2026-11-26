@@ -19,6 +19,12 @@ test('every change line in DESIGN.md parses to the right change', () => {
     ['M-010 to top', [{ type: 'rank', id: 'M-010', to: 'top' }]],
     ['M-010 to bottom', [{ type: 'rank', id: 'M-010', to: 'bottom' }]],
     ['M-010 rank 3', [{ type: 'rank', id: 'M-010', to: 3 }]],
+    ['M-010 up 2', [{ type: 'rank', id: 'M-010', up: 2 }]],
+    ['M-010 higher', [{ type: 'rank', id: 'M-010', up: 1 }]],
+    ['M-010 down 1', [{ type: 'rank', id: 'M-010', down: 1 }]],
+    ['M-010 lower', [{ type: 'rank', id: 'M-010', down: 1 }]],
+    ['M-013 more important than M-009', [{ type: 'move', id: 'M-013', where: 'above', other: 'M-009' }]],
+    ['M-013 less important than M-009', [{ type: 'move', id: 'M-013', where: 'below', other: 'M-009' }]],
     ['M-008 can start', [{ type: 'set', id: 'M-008', field: 'status', value: 'start' }]],
     ['M-008 status: blocked', [{ type: 'set', id: 'M-008', field: 'status', value: 'blocked' }]],
     ['M-008 done', [{ type: 'set', id: 'M-008', field: 'status', value: 'done' }]],
@@ -144,4 +150,69 @@ test('the new kinds of line: aliases, a mail with only a subject, deleting by ed
     assert.equal(r.ok, false, line);
     assert.match(r.error, re, line);
   }
+});
+
+test('relative moves in plain words', () => {
+  for (const [line, want] of [
+    ['M-003 more important', { up: 1 }], ['M-003 move up 2 places', { up: 2 }], ['M-003 raise by 3', { up: 3 }],
+    ['M-003 less urgent', { down: 1 }], ['M-003 down by 2 spots', { down: 2 }], ['M-003 is more urgent than M-001', null],
+  ]) {
+    const c = one(line)[0];
+    if (want) assert.deepEqual(c, { type: 'rank', id: 'M-003', ...want }, line);
+    else assert.deepEqual(c, { type: 'move', id: 'M-003', where: 'above', other: 'M-001' }, line);
+  }
+  assert.deepEqual(one('M-003 up 2'), one('M-003 up 2'));
+});
+
+test('plain position phrases place the mission at a position', () => {
+  const to = (line, n) => assert.deepEqual(strip(one(line)), [{ type: 'rank', id: 'M-009', to: n }], line);
+  const leads = ['', 'is ', 'to ', 'move to ', 'make it ', 'should be ', 'IS '];
+  for (const lead of leads) {
+    to(`M-009 ${lead}priority 3`, 3);
+    to(`M-009 ${lead}priority: 3`, 3);
+    to(`M-009 ${lead}importance 3`, 3);
+    to(`M-009 ${lead}third priority`, 3);
+    to(`M-009 ${lead}third`, 3);
+    to(`M-009 ${lead}3rd`, 3);
+    to(`M-009 ${lead}#3`, 3);
+    to(`M-009 ${lead}number 3`, 3);
+    to(`M-009 ${lead}the 3rd most important`, 3);
+    to(`M-009 ${lead}second most important`, 2);
+    to(`M-009 ${lead}third in importance`, 3);
+    to(`M-009 ${lead}top priority`, 'top');
+    to(`M-009 ${lead}highest priority`, 'top');
+    to(`M-009 ${lead}the most important`, 'top');
+    to(`M-009 ${lead}lowest priority`, 'bottom');
+    to(`M-009 ${lead}least important`, 'bottom');
+    to(`M-009 ${lead}last`, 'bottom');
+  }
+  to('m-009 IS THIRD PRIORITY.', 3);
+  to('M-009 Priority 12', 12);
+  const words = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth',
+    'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth', 'twentieth'];
+  words.forEach((w, i) => to(`M-009 is ${w} priority`, i + 1));
+  for (const [s, n] of [['1st', 1], ['2nd', 2], ['3rd', 3], ['4th', 4], ['11th', 11], ['21st', 21], ['22nd', 22], ['103rd', 103]]) to(`M-009 ${s}`, n);
+});
+
+test('position phrases do not swallow other commands, and a bare number is not understood', () => {
+  const same = (line, change) => assert.deepEqual(strip(one(line)), [change], line);
+  same('M-009 title: Third attempt', { type: 'set', id: 'M-009', field: 'title', value: 'Third attempt' });
+  same('M-009 title: priority 3', { type: 'set', id: 'M-009', field: 'title', value: 'priority 3' });
+  same('M-009 waiting on: third priority', { type: 'set', id: 'M-009', field: 'waiting', value: 'third priority' });
+  same('M-006 due 2026-12-20', { type: 'set', id: 'M-006', field: 'due', value: '2026-12-20' });
+  same('M-006 note: move it to priority 3', { type: 'note', id: 'M-006', text: 'move it to priority 3' });
+  same('M-006 note: it is the third priority', { type: 'note', id: 'M-006', text: 'it is the third priority' });
+  same('M-010 rank 3', { type: 'rank', id: 'M-010', to: 3 });
+  same('M-010 to top', { type: 'rank', id: 'M-010', to: 'top' });
+  for (const bad of ['M-006 second note: talk to Dana', 'M-009 3', 'M-009 priority', 'M-009 priority 0', 'M-009 is 3rd note: x', 'M-009 blah blah']) {
+    const r = parseChangeLine(bad);
+    assert.equal(r.ok, false, bad);
+    assert.match(r.error, /^Not understood: /);
+  }
+});
+
+test('the "Not understood" hint is short: three examples, one or two lines', () => {
+  const r = parseChangeLine('M-009 blah blah');
+  assert.equal(r.error.replace('Not understood: "M-009 blah blah". ', '').length < 100, true);
+  assert.ok(r.error.includes('M-009 priority 3'));
 });

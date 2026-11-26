@@ -691,7 +691,12 @@
     if ((b = t.closest('[data-rm-link]'))) { send([{ type: 'link', id, remove: +b.dataset.rmLink }]); return; }
     if ((b = t.closest('[data-rm-person]'))) { send([{ type: 'person', id, remove: b.dataset.rmPerson }]); return; }
     if ((b = t.closest('[data-rm-period]'))) { send([{ type: 'period', id, remove: +b.dataset.rmPeriod }]); return; }
-    if (t.closest('[data-add-period]')) { send([{ type: 'period', id, add: { from: localDate(), to: '' } }]); }
+    if (t.closest('[data-add-period]')) {
+      // Open only while work is going on and none is open; otherwise a one-day period to edit.
+      const m = M[id], today = localDate();
+      const open = m.status === 'working' && !m.periods.some((p) => !p.to);
+      send([{ type: 'period', id, add: { from: today, to: open ? '' : today } }]);
+    }
   });
 
   /* ---- edits on the mission page ---- */
