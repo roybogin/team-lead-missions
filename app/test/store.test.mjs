@@ -134,7 +134,7 @@ test('round trip: new header lines and notes on a CRLF file use CRLF; a BOM is k
   assert.equal(text.replace(/\r\n/g, '').includes('\n'), false, 'no bare LF');
   assert.ok(text.includes('\r\nwaiting: Dana in Legal\r\ndue: 2026-12-15\r\n'), 'due placed after waiting');
   assert.ok(text.includes('link: Folder | \\\\share\\missions\\M-003\r\nlink: Draft | https://intranet.example/draft\r\n'), 'link placed after the last link');
-  assert.ok(text.endsWith(NOTES + 'one more line\r\n'));
+  assert.ok(text.endsWith(NOTES + TODAY + ': one more line\r\n'));
   assert.ok(text.includes('owner-team: Platform\r\n') && text.includes('jira: AUD-12\r\n') && text.includes('colour:\r\n'));
   r = await applyChanges(dir, { type: 'notes', id: 'M-003', text: 'a\nb\n' }, opts);
   assert.ok((await read(dir, rel)).endsWith('---\r\na\r\nb\r\n'));
@@ -178,7 +178,7 @@ test('the log: one entry per group with full before and after texts', async () =
   await applyChanges(dir, { type: 'note', id: 'M-013', text: 'y' }, { today: TODAY, now: new Date('2026-11-25T14:02:11.120Z') });
   const log = await readLog(dir);
   assert.equal(log.length, 2);
-  assert.equal(log[0].lines[0], 'M-013 note+: y', 'newest first');
+  assert.equal(log[0].lines[0], `M-013 note+: ${TODAY}: y`, 'newest first');
   assert.equal(log[0].by, 'cli');
   assert.ok(log[0].time > log[1].time, 'times stay unique');
   assert.equal((await readLog(dir, 1)).length, 1);

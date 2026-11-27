@@ -16,10 +16,6 @@ Done when: browser checks stretch a work bar, move an absence, move a bar to ano
 `partners:` and `waiting:` exist but show only as text boxes on the mission page. Cards and the mission page's status line show them after the status: `Blocked on someone · waiting on Dana in Legal · with Legal, Finance`. Partners stay free text. Empty parts are left out.
 Done when: a browser check sees partners and waiting on a card and on the mission page.
 
-## Date every added note
-Every note added through `note` (board, agent, change line) and `person-note` starts with the day it was added: `2026-11-27: talk to Dana first`. Replacing or editing the whole notes adds no date. Update DESIGN.md's `note` row and the log line first.
-Done when: unit tests show the date on a mission note and a person note added on a fixed "today"; the guide test passes.
-
 ## Add an AI summary to each mission (blocked: user — how a program reaches GLM on the work machine)
 A "Summarise" button on the mission page sends the mission (fields, notes, mails, periods, partners) to GLM and shows its answer: where it stands, what to do next and when, and what could be done earlier. The summary is saved with its date (in the mission folder, logged and undoable) and marked stale when the mission changed since. This breaks the "no network calls" rule, so DESIGN.md needs an exception first: only to the one configured GLM address, off unless set, and never sending people data (absences, person notes). Needed from the user, found on the work machine: the address and format (for example an OpenAI-style `/v1/chat/completions`), or a command, and where the key is kept.
 Done when: on the sample with a stand-in GLM, Summarise saves and shows a summary, a later change marks it stale, and with GLM unreachable the button says why and nothing else breaks.

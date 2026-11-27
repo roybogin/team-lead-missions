@@ -620,7 +620,7 @@ check('24 notes guard: notice while editing, refused save shows both texts and t
   await agentNote('Agent line A');
   await waitFor(`(() => { const n = document.getElementById('notes-notice'); return n && !n.hidden && n.textContent.includes('changed elsewhere'); })()`, 4000, 'the notice');
   must((await ev(`document.getElementById('notes-edit').value`)).includes('Person text A.'), 'typed text was lost when the notice appeared');
-  must((await notesOf('M-007')) === before + 'Agent line A\n', 'the agent line is not on disk');
+  must((await notesOf('M-007')) === before + TODAY + ': Agent line A\n', 'the agent line is not on disk');
   conflictRefusals++;
   await click('[data-edit-notes]');
   await waitFor(`document.getElementById('notes-conflict')`, 4000, 'the choice');

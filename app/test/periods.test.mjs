@@ -69,7 +69,7 @@ test('periods without names still read, and an untouched mission is written back
   const s = await readState(dir);
   assert.deepEqual(mission(s, 'M-009').periods, [{ from: '2026-11-10', to: '2026-11-12', people: null }, { from: '2026-11-14', to: '2026-11-15', people: null }]);
   await ok(dir, { type: 'note', id: 'M-009', text: 'x' });
-  assert.equal(await read(dir, 'missions/M-009/mission.md'), hand + 'x\n', 'only the note changed');
+  assert.equal(await read(dir, 'missions/M-009/mission.md'), hand + '2026-11-25: x\n', 'only the note changed');
   // a status change that touches no period leaves the periods line as it was
   await ok(dir, { type: 'set', id: 'M-009', field: 'status', value: 'start' });
   assert.ok((await read(dir, 'missions/M-009/mission.md')).includes('\nperiods:  2026-11-10..2026-11-12 ,2026-11-14..2026-11-15\n'));
