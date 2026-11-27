@@ -219,11 +219,13 @@ function setStatus(w, m, from, to, lines) {
 }
 
 // Notes of a mission or a person: `doc` is its file, `label` what the refusals and log lines call it.
-function appendNoteTo(doc, label, c, lines) {
+function appendNoteTo(w, doc, label, c, lines) {
   const text = String(c.text == null ? '' : c.text).replace(/\s+$/, '');
   if (!text.trim()) refuse('A note needs some text.');
-  F.appendNote(doc, text);
-  const first = text.trim().split(/\r?\n/)[0];
+  const body = text.replace(/^\s+/, '');
+  const dated = /^\d{4}-\d{2}-\d{2}:/.test(body) ? body : `${w.today}: ${body}`;
+  F.appendNote(doc, dated);
+  const first = dated.split(/\r?\n/)[0];
   lines.push(`${label} note+: ${first.length > 80 ? first.slice(0, 79) + '…' : first}`);
 }
 
@@ -540,7 +542,7 @@ const ops = {
 
   note(w, c, lines) {
     const m = need(w, c.id);
-    appendNoteTo(m.doc, m.id, c, lines);
+    appendNoteTo(w, m.doc, m.id, c, lines);
   },
 
   notes(w, c, lines) {
@@ -753,7 +755,7 @@ const ops = {
 
   'person-note'(w, c, lines) {
     const p = needPerson(w, c.name, { reserveOk: true });
-    appendNoteTo(p.doc, personName(p), c, lines);
+    appendNoteTo(w, p.doc, personName(p), c, lines);
   },
 
   'person-notes'(w, c, lines) {

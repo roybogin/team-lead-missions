@@ -193,9 +193,9 @@ test('person-entry goal and event: add, set, remove, and undo', async () => {
 test('person-note and person-notes: append, replace with expect, edit one place, and undo', async () => {
   const dir = await freshCopy();
   let r = await roundTrip(dir, { type: 'person-note', name: 'noa', text: 'asked about the course\nsecond line' });
-  assert.deepEqual(r.lines, ['Noa note+: asked about the course']);
+  assert.deepEqual(r.lines, ['Noa note+: 2026-11-25: asked about the course']);
   r = await ok(dir, { type: 'person-note', name: 'noa', text: 'asked about the course' });
-  assert.equal(person(r.state, 'Noa').notes, 'Prefers to pair on the hard parts.\nasked about the course\n');
+  assert.equal(person(r.state, 'Noa').notes, 'Prefers to pair on the hard parts.\n2026-11-25: asked about the course\n');
   r = await roundTrip(dir, { type: 'person-notes', name: 'noa', find: 'hard parts', replace: 'tricky parts' });
   assert.deepEqual(r.lines, ['Noa notes: hard parts → tricky parts']);
   r = await roundTrip(dir, { type: 'person-notes', name: 'noa', text: 'Fresh notes\n', expect: person(await readState(dir), 'Noa').notes });
@@ -207,7 +207,7 @@ test('person-note and person-notes: append, replace with expect, edit one place,
   await refused(dir, { type: 'person-notes', name: 'noa', find: 'nowhere', replace: 'x' }, /do not contain "nowhere"/);
   await refused(dir, { type: 'person-note', name: 'noa', text: '  ' }, /needs some text/);
   r = await ok(dir, { type: 'person-note', name: 'reserve', text: 'Outside people.' });
-  assert.deepEqual(r.lines, ['reserve note+: Outside people.']);
+  assert.deepEqual(r.lines, ['reserve note+: 2026-11-25: Outside people.']);
 });
 
 test('the mission person add refuses names with no person file and people who have left', async () => {
@@ -313,10 +313,10 @@ test('change lines: "person new" and the new person in one apply, names resolved
     'Rina next+: M-010 (from 2026-12-06)',
     'M-010 who+: Rina',
     'Rina next-: M-010 (from 2026-12-06) (now on it)',
-    'Rina note+: joins on 1 Dec',
+    'Rina note+: 2026-11-25: joins on 1 Dec',
   ]);
   assert.equal(await read(dir, 'people/rina/person.md'),
-    '---\nname: Rina\naway: 2026-12-01..2026-12-03 | vacation\ncreated: 2026-11-25\n---\njoins on 1 Dec\n');
+    '---\nname: Rina\naway: 2026-12-01..2026-12-03 | vacation\ncreated: 2026-11-25\n---\n2026-11-25: joins on 1 Dec\n');
   assert.equal((await logEntries(dir)).length, 1, 'one log entry for the group');
   const u = await undoLast(dir, opts);
   assert.equal(u.ok, true, u.error);

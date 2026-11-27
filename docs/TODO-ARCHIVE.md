@@ -88,3 +88,6 @@ Checked: `node --test app/test/` passes 218 of 218 (13 new, in `password.test.mj
 
 ## Show partners and who we wait on beside the status — 2026-11-27
 Outcome: cards show a `waiting on … · with …` line and the mission page a status line `Blocked on someone · waiting on Dana in Legal · with Legal, Finance`; empty parts are left out; DESIGN.md updated first. Built by a Sonnet agent. Checked: a browser check reads both on M-003's card and page (sample data already had both fields).
+
+## Date every added note — 2026-11-27
+Outcome: a note added with `note` or `person-note` (board, agent command line, change line) starts with the day it was added, such as `2026-11-27: talk to Dana first`; the log line shows the same dated text; `notes` and `person-notes` add no date. DESIGN.md's `note` row and log line changed first, and AGENT-GUIDE.md says not to type the date. Checked: unit tests show the date on a mission note and a person note on a fixed today, and a later note under another injected today; `node --test app/test/` passes. `node app/test/ui-check.mjs` passes fully; a text that already starts with a date is not dated twice.

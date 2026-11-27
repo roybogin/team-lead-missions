@@ -140,13 +140,22 @@ test('person: add and remove one person', async () => {
   await refused(dir, { type: 'person', id: 'M-010', remove: 'Dana' }, /Dana is not on M-010/);
 });
 
+test('a note that already starts with a date gets no second date', async () => {
+  const dir = await freshCopy();
+  const r = await ok(dir, { type: 'note', id: 'M-006', text: '2026-11-20: from the old page' });
+  assert.deepEqual(r.lines, ['M-006 note+: 2026-11-20: from the old page']);
+  assert.equal(mission(r.state, 'M-006').notes, '2026-11-20: from the old page\n');
+});
+
 test('note appends on a new line; notes replaces the whole text', async () => {
   const dir = await freshCopy();
   let r = await ok(dir, { type: 'note', id: 'M-005', text: 'talk to Dana first' });
-  assert.deepEqual(r.lines, ['M-005 note+: talk to Dana first']);
-  assert.equal(mission(r.state, 'M-005').notes, 'Yael found the cause, then got pulled onto the release. Half a day left.\ntalk to Dana first\n');
+  assert.deepEqual(r.lines, ['M-005 note+: 2026-11-25: talk to Dana first']);
+  assert.equal(mission(r.state, 'M-005').notes, 'Yael found the cause, then got pulled onto the release. Half a day left.\n2026-11-25: talk to Dana first\n');
   r = await ok(dir, { type: 'note', id: 'M-006', text: 'first note' });
-  assert.equal(mission(r.state, 'M-006').notes, 'first note\n');
+  assert.equal(mission(r.state, 'M-006').notes, '2026-11-25: first note\n');
+  r = await ok(dir, { type: 'note', id: 'M-006', text: 'later' }, { by: 'test', today: '2026-12-02' });
+  assert.equal(mission(r.state, 'M-006').notes, '2026-11-25: first note\n2026-12-02: later\n', 'the day is the injected today');
   r = await ok(dir, { type: 'notes', id: 'M-005', text: '# New\nAll new.\n' });
   assert.deepEqual(r.lines, ['M-005 notes updated']);
   assert.ok((await read(dir, 'missions/M-005/mission.md')).endsWith('---\n# New\nAll new.\n'));

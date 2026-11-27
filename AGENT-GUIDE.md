@@ -62,7 +62,7 @@ node app/missions.mjs --data "DATA_FOLDER" apply "M-004 note: Laptop is ordered.
 What each one means: move above or below another mission; to top, to bottom, or rank N (position N); set the status (`can start`, `working`, `partly done`, `blocked`, `done`); set the length (`short`, `medium`, `long`); set or clear the due date (dates are `YYYY-MM-DD`); who it waits on; the title; partners; add or remove one person; add a link as `name | address`; add a line to the notes.
 
 - `status: blocked -> can start` is refused unless the mission is blocked right now. Use it when the person says "it was blocked, now it can start".
-- A note and a title are kept exactly as you write them.
+- A note and a title are kept exactly as you write them. A note added with `note:` gets the day added in front (`2026-11-27: Laptop is ordered.`); do not type the date yourself.
 - Use only people, dates and partners the person said. Never invent a deadline, a person, or a note. If a detail is missing, ask.
 - To mark a mission done, the person must have said so: `"M-007 done"`.
 
