@@ -300,6 +300,7 @@ import * as TL from './timelines.js';
   }
   const currentMembers = () => S.people.filter((p) => p.name.toLowerCase() !== 'reserve' && !(p.left && p.left < today()));
 
+  const withParts = (m) => [m.waiting ? 'waiting on ' + esc(m.waiting) : '', m.partners ? 'with ' + esc(m.partners) : ''].filter(Boolean);
   function cardHtml(id, showStatus) {
     const m = M[id];
     const idx = openIds().indexOf(id);
@@ -308,12 +309,12 @@ import * as TL from './timelines.js';
     if (showStatus) bits.push('<span class="chip">' + esc(sLabel(m.status)) + '</span>');
     if (view === 'rank') bits.push(esc(lLabel(m.length).toLowerCase()));
     if (m.people.length) bits.push(namesHtml(m.people, ' + '));
-    if (m.status === 'blocked' && m.waiting) bits.push('waiting on ' + esc(m.waiting));
     if (m.due && m.status !== 'done') bits.push(dueHtml(m.due));
     if ((m.status === 'working' || m.status === 'partial') && workText(m)) bits.push(esc(workText(m)));
     return '<div role="button" tabindex="0" class="card' + (flash.has(id) ? ' flash' : '') + '" draggable="true" data-id="' + esc(id) + '" style="--st:var(--st-' + esc(m.status) + ')">' +
       '<span class="rank">' + rank + '</span><span class="title">' + esc(m.title) + '</span>' +
       (bits.length ? '<span class="meta">' + bits.join(', ') + '</span>' : '') +
+      (withParts(m).length ? '<span class="meta who-with">' + withParts(m).join(' · ') + '</span>' : '') +
       noteItems(id).map((x) => '<span class="meta ' + (x.warn ? 'warn' : 'note') + '">' + x.html + '</span>').join('') + '</div>';
   }
 
@@ -456,6 +457,7 @@ import * as TL from './timelines.js';
     $('pageview').innerHTML =
       '<div class="page-top"><button type="button" class="btn" data-back>Back to board</button><span class="id">' + esc(id) + '</span></div>' +
       '<input class="page-title" data-f="title" aria-label="Title" value="' + esc(m.title) + '">' +
+      '<div class="statusline" id="statusline">' + [esc(sLabel(m.status))].concat(withParts(m)).join(' · ') + '</div>' +
       '<div class="page"><div>' +
         (heads.length ? '<div class="sheet"><ul class="heads" id="heads">' + heads.map((x) => '<li' + (x.warn ? ' class="warn"' : '') + '>' + x.html + '</li>').join('') + '</ul></div>' : '') +
         cycle +

@@ -12,10 +12,6 @@ Order is priority: the top unblocked task is next. Done tasks live in TODO-ARCHI
 On the team timeline, mission timeline and the person page lanes: drag a bar to shift its dates, drag either end to stretch or shorten it. Works for work periods, absences, dated `next:` plans and blocked ranges. On the team timeline, dropping a work bar on another person's row changes who worked it (the period's names: that person out, the other in). Each drop sends the existing changes (`period` set with dates or `people`, `person-entry` set, `blocked` set) through `/api/apply`, so it is logged and undoable; a refused drop snaps back and shows the error. Dates snap to whole days. Add the rules to DESIGN.md "Board" first.
 Done when: browser checks stretch a work bar, move an absence, move a bar to another person, and see each change in the files; undo restores them.
 
-## Show partners and who we wait on beside the status
-`partners:` and `waiting:` exist but show only as text boxes on the mission page. Cards and the mission page's status line show them after the status: `Blocked on someone · waiting on Dana in Legal · with Legal, Finance`. Partners stay free text. Empty parts are left out.
-Done when: a browser check sees partners and waiting on a card and on the mission page.
-
 ## Date every added note
 Every note added through `note` (board, agent, change line) and `person-note` starts with the day it was added: `2026-11-27: talk to Dana first`. Replacing or editing the whole notes adds no date. Update DESIGN.md's `note` row and the log line first.
 Done when: unit tests show the date on a mission note and a person note added on a fixed "today"; the guide test passes.

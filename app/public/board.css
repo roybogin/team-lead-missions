@@ -184,6 +184,7 @@ body.filedrag .maildrop { border-color: var(--st-start); }
 .nm:hover { text-decoration-color: currentColor; }
 .card .meta.note { color: var(--soft); }
 .card .meta.warn, .heads .warn { color: var(--st-blocked); font-weight: 600; }
+.statusline { color: var(--soft); font-size: 14px; margin: -6px 0 12px; overflow-wrap: anywhere; }
 .heads { margin: 0 0 8px; padding: 0; list-style: none; }
 .heads li { padding: 2px 0; }
 .heads li.warn { background: color-mix(in srgb, var(--st-blocked) 12%, transparent); border-radius: 4px; padding: 2px 8px; margin: 2px 0; }
