@@ -17,6 +17,14 @@ Done when: on the sample with a stand-in GLM, Summarise saves and shows a summar
 The sample's work all sits in October to December, so the timelines show a sparse right edge and the year zoom looks empty; idle gaps, parallel sub-lanes, a person who left and a stretch with an unknown name are hardly exercised. Add invented older periods, a leaver and a second blocked range, then update the tests and screenshots that count them.
 Done when: both timelines on the sample look like mockups A and B in a year zoom, a leaver row is dimmed, and all tests and browser checks pass.
 
+## Board misses in-place file edits
+The server's folder watcher misses in-place writes to a file it has already seen replaced by rename, so the board does not refresh when someone edits a mission file in an editor that writes in place.
+Done when: a test edits a file in place after an atomic write and the board refreshes.
+
+## Browser check 28 flakes under parallel load
+One in nine runs of three `ui-check.mjs` at once failed check 28 (Back to board: with a conflict it stays and shows the choice; the notes guard), cascading to 29, 30, 38, 39 (numbers before the merge renumbering; the login checks are now 45 and 46).
+Done when: root cause found and 10 parallel runs of three pass.
+
 ## Decide what the timelines still lack
 After the first real use, decide what is missing: a filter by person, a "who is free in December" shading, or nothing. Hover is an SVG title (a short delay, no touch); a small tooltip is the upgrade if it is too slow.
 Done when: the user has used both timelines on real data, and either named what to add or said it is enough.
