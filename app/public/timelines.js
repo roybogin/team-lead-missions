@@ -66,7 +66,7 @@ export function missionItems(S, id, t) {
     const away = !s.unknown && s.names.length > s.workers.length;
     items.push({
       kind: 'work', from: s.from, to: s.end, color: missionColor(id), unknown: s.unknown, n: s.thickness, text,
-      drag: { c: 'period', id, i: s.idx, from: s.from, to: s.to, end: s.end, edges: s.open ? 's' : 'se' },
+      drag: { c: 'period', id, i: s.idx, from: s.from, to: s.to, end: s.end, edges: s.open ? 's' : 'se', people: s.names },
       title: id + ' ' + h.title + ': ' + span(s.from, s.to) + (s.open ? ' (still going)' : '') + ' · ' +
         (s.unknown ? 'who worked is not recorded' : s.names.map(plain).join(', ') + (away ? ' (' + s.workers.length + ' of ' + s.names.length + ' worked, the rest were away)' : s.workers.length === 0 ? ' (all away)' : '')),
     });

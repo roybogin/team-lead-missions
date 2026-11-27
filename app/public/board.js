@@ -774,7 +774,7 @@ import { attachDrag } from './drag.js';
           after: s.end === lastEnd ? g.id + who : '',
           title: g.id + ' ' + g.title + ': ' + rangeOf(s.from, s.to) + (s.open ? ' (still going)' : '') + (s.who ? ' · ' + s.who : '') + ' · with ' + (s.coworkers.length ? s.coworkers.map(plainName).join(', ') : 'nobody'),
           attrs: { 'data-open': g.id },
-          drag: { c: 'period', id: g.id, i: s.idx, from: s.from, to: s.to, end: s.end, edges: s.open ? 's' : 'se' }
+          drag: { c: 'period', id: g.id, i: s.idx, from: s.from, to: s.to, end: s.end, edges: s.open ? 's' : 'se', people: s.people }
         });
       });
     });

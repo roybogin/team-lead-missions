@@ -886,6 +886,8 @@ async function cycleAndReload() {
 // The change log is not part of "restored": an undo adds its own entry to it.
 const snapNoLog = async () => { const o = JSON.parse(await snapshot()); delete o['changes.jsonl']; return JSON.stringify(o); };
 let dragRefusals = 0;
+// The server watches the folder for renames, as the program and the command line write; a hand edit is written the same way here.
+async function writeLikeTheProgram(file, text) { const tmp = file + '.tmp'; await fs.writeFile(tmp, text); await fs.rename(tmp, file); }
 // Press a bar (picked by a test on its data-drag), move it `days` whole days, optionally onto a person's row, and release.
 async function barDrag(scroller, test, grip, days, opts = {}) {
   const spot = await ev(`(() => {
@@ -1010,6 +1012,7 @@ check('42 mission timeline and the person page: a blocked range and an absence m
 check('43 an absence with no return date drags by its start without crossing anything; a drop on data that changed meanwhile is not applied', async () => {
   await toBoard();
   try {
+   
     await showTimeline('team');
     await waitFor(`document.getElementById('tl-scroll').scrollLeft > 0`, 4000, 'the timeline to open scrolled');
     const clean = await snapNoLog();
@@ -1023,6 +1026,9 @@ check('43 an absence with no return date drags by its start without crossing any
     await click('#undo'); await click('#undo');
     await click('#undo');
     await waitDisk(async () => (await snapNoLog()) === clean, 4000, 'the open absence undone');
+    // the page has answered the last undo (its reply clears the error bar), so nothing late can hide the message below
+    await waitFor(`![...document.querySelectorAll('#tl-scroll g.b[data-drag]')].some((g) => { const m = JSON.parse(g.getAttribute('data-drag')); return m.c === 'away' && m.name === 'Yael' && m.i === 1; })`, 4000, 'the page to show the undo');
+    await ev(`document.getElementById('errclose').click()`);
     // stale: while a bar is held, a period is put in front of it, so its number would name another period
     const file = path.join(dataDir, 'missions', 'M-007', 'mission.md');
     const original = await fs.readFile(file, 'utf8');
@@ -1032,18 +1038,45 @@ check('43 an absence with no return date drags by its start without crossing any
     const loggedBefore = (await disk.read('changes.jsonl')).length;
     try {
       await barDrag('#tl-scroll', `(m) => m.c === 'period' && m.id === 'M-007' && m.i === 1`, 'move', 3, {
-        beforeRelease: async () => { await fs.writeFile(file, edited); await waitFor(hasThree, 4000, 'the server to see the edited file'); },
+        beforeRelease: async () => { await writeLikeTheProgram(file, edited); await waitFor(hasThree, 4000, 'the server to see the edited file'); },
       });
       await waitFor(`!document.getElementById('errbar').hidden && /data changed, try again/.test(document.getElementById('errtext').textContent)`, 4000, 'the stale message');
       must((await fs.readFile(file, 'utf8')) === edited, 'a drop on changed data rewrote the file');
       must((await disk.read('changes.jsonl')).length === loggedBefore, 'a drop on changed data was logged');
       await waitFor(`!document.querySelector('#tl-scroll g[transform]')`, 4000, 'the bar to snap back');
     } finally {
-      await fs.writeFile(file, original);
+      await writeLikeTheProgram(file, original);
       await waitFor(`fetch('/api/state').then((r) => r.json()).then((s) => s.missions.find((m) => m.id === 'M-007').periods.length === 2)`, 4000, 'the server to see the restored file');
       await ev(`document.getElementById('errclose').click()`);
+      // the page itself must show the restored periods before anything else drags on them
+      await waitFor(`[...document.querySelectorAll('#tl-scroll g.b[data-drag]')].some((g) => { const m = JSON.parse(g.getAttribute('data-drag')); return m.c === 'period' && m.id === 'M-007' && m.i === 1 && m.to === '2026-10-31'; })`, 4000, 'the page to show the restored periods');
     }
   } finally {
+    await click(`.switch button[data-view="${viewBefore}"]`);
+    await waitFor(`document.querySelectorAll('.card').length > 0 && !document.getElementById('tl-scroll')`, 4000, 'the cards again');
+  }
+});
+
+check('44 a work bar dragged on the mission timeline and on the person page changes the file and undo restores it', async () => {
+  await toBoard();
+  try {
+    await showTimeline('timeline');
+    await waitFor(`document.getElementById('tl-scroll').scrollLeft > 0`, 4000, 'the timeline to open scrolled');
+    const clean = await snapNoLog();
+    await barDrag('#tl-scroll', `(m) => m.c === 'period' && m.id === 'M-007' && m.i === 1`, 'end', 2);
+    await waitDisk(async () => (await periodsOf('M-007')) === '2026-09-01..2026-09-19, 2026-10-20..2026-11-02 (Amir)', 4000, 'M-007 stretched on the mission timeline');
+    await undoTo(clean, 'the mission timeline drag');
+    await waitFor(`[...document.querySelectorAll('#tl-scroll g.b[data-drag]')].some((g) => { const m = JSON.parse(g.getAttribute('data-drag')); return m.id === 'M-007' && m.i === 1 && m.to === '2026-10-31'; })`, 4000, 'the page to show the undo');
+    await click('.switch button[data-view="team"]');
+    await waitFor(`document.querySelector('#tl-labels g[data-person="Amir"]')`, 4000, 'the team timeline');
+    await click('#tl-labels g[data-person="Amir"]');
+    await waitFor(`document.getElementById('person-name') && document.getElementById('person-name').textContent === 'Amir' && document.querySelector('#lanes g.b[data-drag]')`, 4000, 'the Amir page');
+    await barDrag('#lanes', `(m) => m.c === 'period' && m.id === 'M-007' && m.i === 1`, 'end', 4);
+    await waitDisk(async () => (await periodsOf('M-007')) === '2026-09-01..2026-09-19, 2026-10-20..2026-11-04 (Amir)', 4000, 'M-007 stretched on the person page');
+    await toBoard();
+    await undoTo(clean, 'the person page drag');
+  } finally {
+    await toBoard();
     await click(`.switch button[data-view="${viewBefore}"]`);
     await waitFor(`document.querySelectorAll('.card').length > 0 && !document.getElementById('tl-scroll')`, 4000, 'the cards again');
   }
