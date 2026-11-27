@@ -214,6 +214,29 @@ test('events: a changed event after an edit on disk and after an API apply', () 
   } finally { ev.close(); }
 }));
 
+test('events: an in-place edit after an atomic (rename) write still refreshes the board', () => withServer(async (s, dir) => {
+  const ev = await openEvents(s);
+  try {
+    const f = path.join(dir, 'missions/M-001/mission.md');
+    const md = await fs.readFile(f, 'utf8');
+    // atomic write, as the app does: temp file then rename over the original
+    const first = ev.next();
+    await fs.writeFile(f + '.tmp', md.replace(/^title: .*/m, 'title: Atomic'));
+    await fs.rename(f + '.tmp', f);
+    await first;
+    await new Promise((r) => setTimeout(r, 600)); // let the debounce settle
+    // an editor that writes in place: same inode, no rename
+    for (let i = 0; i < 3; i++) {
+      const n = ev.count();
+      const next = ev.next(4000);
+      await fs.writeFile(f, md.replace(/^title: .*/m, 'title: In place ' + i));
+      await next;
+      assert.ok(ev.count() > n);
+      await new Promise((r) => setTimeout(r, 600));
+    }
+  } finally { ev.close(); }
+}));
+
 test('oversized body and invalid JSON are 400; simultaneous applies both succeed', () => withServer(async (s, dir) => {
   const big = await post(s, '/api/apply', JSON.stringify({ text: 'x'.repeat(2 * 1024 * 1024 + 10) }));
   assert.equal(big.status, 400);

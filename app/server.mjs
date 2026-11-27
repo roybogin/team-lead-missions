@@ -215,35 +215,94 @@ async function folderSignature(dir) {
   return parts.join('\n');
 }
 
+// Two detectors run together.
+// 1. One fs.watch per folder (not per file, not `recursive`). Node's recursive watch on Linux is a set of
+//    per-file inode watches: once a file is replaced by rename (an atomic write, as the app and CLI do)
+//    the watch stays on the dead inode and later writes to the new file go unseen, in place or by rename.
+//    A watch on the folder itself sees both, on Linux (inotify) and on Windows. Folders that appear later
+//    get their own watch when any event arrives.
+// 2. A slow signature poll (name, mtime, size of every file) as a backstop for anything the watches miss
+//    (a folder created and filled between two events, a share that sends no events). A poll hit after a
+//    watch hit only gives a second event, which the debounce in the server merges.
 function watchFolder(dir, onChange) {
-  let watcher = null;
+  const watchers = new Map(); // folder path -> FSWatcher
   let poll = null;
   let closed = false;
-  const startPolling = () => {
-    if (poll || closed) return;
-    let last = null;
-    let busy = false;
-    poll = setInterval(async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        const sig = await folderSignature(dir);
-        if (last !== null && sig !== last) onChange();
-        last = sig;
-      } finally { busy = false; }
-    }, POLL_MS);
+  let last = null;
+  let busy = false;
+
+  const attach = async (abs) => {
+    if (closed || watchers.has(abs)) return;
+    let w;
+    try {
+      w = fs.watch(abs, (kind, name) => {
+        if (!(abs === dir && name === PASSWORD_FILE)) { onChange(); rebase(); }
+        scan();
+      });
+    } catch { return; } // gone meanwhile, or no watching here: the poll carries on
+    watchers.set(abs, w);
+    w.on('error', () => { try { w.close(); } catch { /* already closed */ } watchers.delete(abs); });
+    let entries = [];
+    try { entries = await fsp.readdir(abs, { withFileTypes: true }); } catch { /* gone meanwhile */ }
+    for (const e of entries) if (e.isDirectory()) await attach(path.join(abs, e.name));
   };
-  try {
-    watcher = fs.watch(dir, { recursive: true }, (kind, name) => { if (name !== PASSWORD_FILE) onChange(); });
-    watcher.on('error', () => { try { watcher.close(); } catch { /* already closed */ } watcher = null; startPolling(); });
-  } catch {
-    watcher = null;
-    startPolling();
-  }
+  let scanning = false;
+  const scan = async () => {
+    if (scanning || closed) return;
+    scanning = true;
+    try {
+      for (const [abs, w] of watchers) {
+        try { await fsp.stat(abs); } catch { try { w.close(); } catch { /* ignore */ } watchers.delete(abs); }
+      }
+      await attach(dir);
+      // attach() stops at known folders, so look one level at a time for new ones
+      const walk = async (abs) => {
+        let entries = [];
+        try { entries = await fsp.readdir(abs, { withFileTypes: true }); } catch { return; }
+        for (const e of entries) {
+          if (!e.isDirectory()) continue;
+          const p = path.join(abs, e.name);
+          if (!watchers.has(p)) await attach(p);
+          await walk(p);
+        }
+      };
+      await walk(dir);
+    } finally { scanning = false; }
+  };
+
+  // A change the watches saw is folded into the poll's baseline, so the poll does not report it again.
+  let rebaseTimer = null;
+  const rebase = () => {
+    if (rebaseTimer || closed) return;
+    rebaseTimer = setTimeout(async () => {
+      rebaseTimer = null;
+      if (closed || busy) return;
+      busy = true;
+      try { last = await folderSignature(dir); } finally { busy = false; }
+    }, 300);
+    rebaseTimer.unref();
+  };
+
+  const tick = async () => {
+    if (busy || closed) return;
+    busy = true;
+    try {
+      const sig = await folderSignature(dir);
+      if (last !== null && sig !== last) onChange();
+      last = sig;
+      scan();
+    } finally { busy = false; }
+  };
+  scan();
+  tick(); // the baseline, taken now so an edit just after start is seen
+  poll = setInterval(tick, POLL_MS);
+  poll.unref();
   return () => {
     closed = true;
-    if (watcher) { try { watcher.close(); } catch { /* ignore */ } }
-    if (poll) clearInterval(poll);
+    clearTimeout(rebaseTimer);
+    for (const w of watchers.values()) { try { w.close(); } catch { /* ignore */ } }
+    watchers.clear();
+    clearInterval(poll);
   };
 }
 
