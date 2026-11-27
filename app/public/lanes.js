@@ -40,6 +40,13 @@ export function missionColor(id) {
 // The drawing width that gives each day `px` pixels.
 export const widthFor = (from, to, px, labelWidth = 0) => Math.round(labelWidth + 10 + (daysBetween(from, to) + 1) * px);
 
+// What the board needs to let a bar be dragged: its change and which ends it may stretch (an end outside the axis may not).
+const dragAttr = (it, f) => {
+  const d = it.drag;
+  if (!d) return '';
+  const edges = (d.edges.includes('s') && d.from >= f.from ? 's' : '') + (d.edges.includes('e') && d.end <= f.to ? 'e' : '');
+  return ' data-drag="' + esc(JSON.stringify({ ...d, edges })) + '"';
+};
 const attrText = (attrs) => Object.keys(attrs || {}).map((k) => ' ' + k + '="' + esc(attrs[k]) + '"').join('');
 const textWidth = (s, per = 6) => per * String(s).length;
 
@@ -140,12 +147,13 @@ export function drawLanes({ from, to, today, lanes, width = 900, labelWidth = 92
     out += '<line class="grid" x1="0" x2="' + width + '" y1="' + (y + height) + '" y2="' + (y + height) + '"/>';
     if (split) labels += '<line class="grid" x1="0" x2="' + labelWidth + '" y1="' + (y + height) + '" y2="' + (y + height) + '"/>' + laneLabel(lane, y, height, labelWidth, y + height / 2 + 4);
     else out += laneLabel(lane, y, height, labelWidth, y + height / 2 + 4);
+    if (lane.attrs && lane.attrs['data-person']) out += '<rect class="band" data-band="' + esc(lane.attrs['data-person']) + '" x="0" y="' + y + '" width="' + width + '" height="' + height + '"/>';
     out += '<g' + (lane.dim ? ' class="dim"' : '') + '>';
     // absences first so work bars and plans are drawn over them
     for (const { it, r, sub } of items.slice().sort((p, q) => order[p.it.kind] - order[q.it.kind])) {
       const x0 = x(r.a), w = Math.max(3, x(addDays(r.b, 1)) - x0);
       const tip = it.title ? '<title>' + esc(it.title) + '</title>' : '';
-      const attrs = attrText(it.attrs);
+      const attrs = attrText(it.attrs) + dragAttr(it, f);
       const by = y + 5 + sub * ROW;
       const fitsText = it.text && w > 6 * String(it.text).length + 10;
       const inside = (text, extra) => (fitsText ? '<text class="' + (extra || '') + '" x="' + (x0 + 4) + '" y="' + (by + 10) + '">' + esc(text) + '</text>' : '');
@@ -170,11 +178,11 @@ export function drawLanes({ from, to, today, lanes, width = 900, labelWidth = 92
     y += height;
   }
   out += todayLine(f, bodyHeight);
-  return finish(out, labels, width, labelWidth, total, split);
+  return finish(out, labels, width, labelWidth, total, split, f);
 }
 
-function finish(out, labels, width, labelWidth, height, split) {
-  const plot = '<svg class="lanes" role="img" viewBox="0 0 ' + width + ' ' + height + '" width="' + width + '" height="' + height + '">' + out + '</svg>';
+function finish(out, labels, width, labelWidth, height, split, f) {
+  const plot = '<svg class="lanes" role="img" data-from="' + f.from + '" data-px="' + f.px + '" data-lw="' + f.labelWidth + '" viewBox="0 0 ' + width + ' ' + height + '" width="' + width + '" height="' + height + '">' + out + '</svg>';
   if (!split) return plot;
   return { labels: '<svg class="lanes labels" width="' + labelWidth + '" height="' + height + '">' + labels + '</svg>', plot };
 }
@@ -201,13 +209,13 @@ export function drawMissionRows({ from, to, today, rows, width = 900, labelWidth
     for (const { it, r } of items) {
       const x0 = x(r.a), w = Math.max(3, x(addDays(r.b, 1)) - x0);
       const tip = it.title ? '<title>' + esc(it.title) + '</title>' : '';
-      const attrs = attrText(row.attrs);
+      const attrs = attrText(row.attrs) + dragAttr(it, f);
       const fits = (text, pad = 8) => !!text && w > 5.6 * String(text).length + pad;
       if (it.kind === 'idle') {
         out += '<g class="b gap idle"' + attrs + '><line x1="' + x0 + '" x2="' + (x0 + w) + '" y1="' + mid + '" y2="' + mid + '" class="idleline"/>' +
           (fits(it.text, 6) ? '<text class="soft small" x="' + (x0 + w / 2) + '" y="' + (mid - 6) + '" text-anchor="middle">' + esc(it.text) + '</text>' : '') + tip + '</g>';
       } else if (it.kind === 'blocked') {
-        out += '<g class="b gap blocked"' + attrs + '><line x1="' + x0 + '" x2="' + (x0 + w) + '" y1="' + mid + '" y2="' + mid + '" class="blockline"/>' +
+        out += '<g class="b gap blocked"' + attrs + '><rect class="hit" x="' + x0 + '" y="' + (mid - 7) + '" width="' + w + '" height="14"/><line x1="' + x0 + '" x2="' + (x0 + w) + '" y1="' + mid + '" y2="' + mid + '" class="blockline"/>' +
           (fits(it.text, 6) ? '<text class="blocktext small" x="' + (x0 + 4) + '" y="' + (mid - 6) + '">' + esc(it.text) + '</text>' : '') + tip + '</g>';
       } else if (it.kind === 'plan') {
         out += '<g class="b plan' + (it.overdue ? ' overdue' : '') + '"' + attrs + '><rect x="' + x0 + '" y="' + (mid - 7) + '" width="' + w + '" height="14" rx="3" class="dash" style="stroke:' + (it.overdue ? 'var(--st-blocked)' : it.color || 'var(--ink)') + '"/>' +
@@ -224,5 +232,5 @@ export function drawMissionRows({ from, to, today, rows, width = 900, labelWidth
     y += rowHeight;
   }
   out += todayLine(f, bodyHeight);
-  return finish(out, labels, width, labelWidth, total, split);
+  return finish(out, labels, width, labelWidth, total, split, f);
 }

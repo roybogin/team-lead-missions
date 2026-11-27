@@ -28,13 +28,14 @@ export function teamLanes(S, t) {
         title: s.id + ' ' + s.title + ': ' + span(s.from, s.to) + (s.open ? ' (still going)' : '') + ' · ' + nameOf(s) +
           ' · with ' + (s.coworkers.length ? s.coworkers.map(plain).join(', ') : 'nobody') + (s.awayDays ? ' · ' + days(s.awayDays) + ' away' : ''),
         attrs: { 'data-open': s.id },
+        drag: { c: 'period', id: s.id, i: s.idx, from: s.from, to: s.to, end: s.end, edges: s.open ? 's' : 'se', people: s.people, src: h.reserve ? '' : h.name },
       };
       items.push(work);
       for (const a of s.away) items.push({ kind: 'cover', from: a.from, to: a.to, of: work });
     }
     const chips = [];
     if (!h.reserve) {
-      for (const a of h.away) items.push({ kind: 'away', flat: true, from: a.from, to: a.to, title: h.name + ': ' + (a.reason || 'away') + ' ' + span(a.from, a.to) });
+      h.away.forEach((a) => items.push({ kind: 'away', flat: true, from: a.from, to: a.to, title: h.name + ': ' + (a.reason || 'away') + ' ' + span(a.from, a.to), drag: { c: 'away', name: h.name, i: a.idx, from: a.from, to: a.to, end: a.to || t, edges: a.to ? 'se' : 's' } }));
       if (h.left) items.push({ kind: 'away', flat: true, from: addDays(h.left, 1), to: '', title: h.name + ' left on ' + shortDate(h.left) });
       for (const ev of h.events) items.push({ kind: 'event', from: ev.from, to: ev.to || ev.from, after: ev.text, title: h.name + ': ' + ev.text + ' ' + span(ev.from, ev.to === ev.from ? '' : ev.to).replace(/ on$/, '') });
       for (const pl of h.plans) {
@@ -42,6 +43,7 @@ export function teamLanes(S, t) {
         items.push({
           kind: 'plan', from: pl.bar.from, to: pl.bar.to, overdue: pl.overdue, color: missionColor(pl.id),
           text: pl.id + (pl.overdue ? ' overdue' : ' planned'), attrs: { 'data-open': pl.id },
+          drag: { c: 'next', name: h.name, id: pl.id, i: pl.idx, from: pl.from, to: '', end: pl.bar.to, edges: '' },
           title: pl.text + ': ' + pl.id + ' ' + pl.title + ' (' + span(pl.bar.from, pl.bar.to) + ')' + (pl.overdue ? ', the date has passed and ' + h.name + ' is not on it' : ''),
         });
       }
@@ -64,6 +66,7 @@ export function missionItems(S, id, t) {
     const away = !s.unknown && s.names.length > s.workers.length;
     items.push({
       kind: 'work', from: s.from, to: s.end, color: missionColor(id), unknown: s.unknown, n: s.thickness, text,
+      drag: { c: 'period', id, i: s.idx, from: s.from, to: s.to, end: s.end, edges: s.open ? 's' : 'se', people: s.names },
       title: id + ' ' + h.title + ': ' + span(s.from, s.to) + (s.open ? ' (still going)' : '') + ' · ' +
         (s.unknown ? 'who worked is not recorded' : s.names.map(plain).join(', ') + (away ? ' (' + s.workers.length + ' of ' + s.names.length + ' worked, the rest were away)' : s.workers.length === 0 ? ' (all away)' : '')),
     });
@@ -71,12 +74,13 @@ export function missionItems(S, id, t) {
   for (const g of h.gaps) {
     items.push({
       kind: g.kind, from: g.from, to: g.end, text: g.kind + ' ' + g.days + 'd',
+      drag: g.kind === 'blocked' ? { c: 'blocked', id, i: g.idx, from: g.from, to: g.to, end: g.end, edges: g.open ? 's' : 'se' } : undefined,
       title: id + ' ' + h.title + ': ' + (g.kind === 'blocked' ? 'blocked' : 'nobody on it') + ' ' + span(g.from, g.open ? '' : g.end) + ' · ' + days(g.days) + (g.open ? ' and counting' : ''),
     });
   }
   for (const p of h.plans) {
     if (!p.bar) continue;
-    items.push({ kind: 'plan', from: p.bar.from, to: p.bar.to, overdue: p.overdue, color: missionColor(id), text: 'plan: ' + p.person, title: p.text + (p.overdue ? ' (the date has passed)' : '') });
+    items.push({ kind: 'plan', from: p.bar.from, to: p.bar.to, overdue: p.overdue, color: missionColor(id), text: 'plan: ' + p.person, title: p.text + (p.overdue ? ' (the date has passed)' : ''), drag: { c: 'next', name: p.person, id, i: p.idx, from: p.from, to: '', end: p.bar.to, edges: '' } });
   }
   return { h, items };
 }

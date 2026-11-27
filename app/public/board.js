@@ -5,6 +5,7 @@ import * as H from '/lib/history.mjs';
 import { reserveName, shortDate, addDays } from '/lib/format.mjs';
 import { drawLanes, drawMissionRows, widthFor, missionColor, esc } from './lanes.js';
 import * as TL from './timelines.js';
+import { attachDrag } from './drag.js';
 
 (function () {
   const STATUSES = [
@@ -32,6 +33,7 @@ import * as TL from './timelines.js';
   let pageId = null;
   let personName = null;    // the person page that is open, as the person file spells the name
   let drag = null;
+  let barHeld = false;      // a timeline bar is being dragged: refreshes from outside wait
   let editingNotes = false;
   let notesDraft = '';
   let notesBase = '';       // the notes text the editor started from; sent as `expect`
@@ -216,7 +218,7 @@ import * as TL from './timelines.js';
     });
   }
   const onPage = () => !!(pageId || personName);
-  const blocked = () => !!drag || fileDragOn || (onPage() && (editingNotes || touched));
+  const blocked = () => !!drag || barHeld || fileDragOn || (onPage() && (editingNotes || touched));
   const sameNotes = (s) => String(s == null ? '' : s).replace(/\r\n|\r/g, '\n').replace(/\s+$/, '');
   // While the notes editor is open a refresh does not redraw the page; it only checks whether the notes changed on disk.
   function peekNotes() {
@@ -773,17 +775,18 @@ import * as TL from './timelines.js';
           kind: 'work', from: s.from, to: s.end, sub: i, color: missionColor(g.id),
           after: s.end === lastEnd ? g.id + who : '',
           title: g.id + ' ' + g.title + ': ' + rangeOf(s.from, s.to) + (s.open ? ' (still going)' : '') + (s.who ? ' · ' + s.who : '') + ' · with ' + (s.coworkers.length ? s.coworkers.map(plainName).join(', ') : 'nobody'),
-          attrs: { 'data-open': g.id }
+          attrs: { 'data-open': g.id },
+          drag: { c: 'period', id: g.id, i: s.idx, from: s.from, to: s.to, end: s.end, edges: s.open ? 's' : 'se', people: s.people }
         });
       });
     });
     lanes.push({ label: 'Missions', items: stretches });
     if (h.reserve) return lanes;
-    const away = h.away.map((a) => ({ kind: 'away', from: a.from, to: a.to, text: a.reason, title: h.name + ': ' + (a.reason || 'away') + ' ' + rangeOf(a.from, a.to) }));
+    const away = h.away.map((a) => ({ kind: 'away', from: a.from, to: a.to, text: a.reason, title: h.name + ': ' + (a.reason || 'away') + ' ' + rangeOf(a.from, a.to), drag: { c: 'away', name: h.name, i: a.idx, from: a.from, to: a.to, end: a.to || t, edges: a.to ? 'se' : 's' } }));
     if (h.left) away.push({ kind: 'away', from: addDays(h.left, 1), to: '', text: 'left', title: h.name + ' left on ' + shortDate(h.left) });
     lanes.push({ label: 'Absences', items: away });
     const plans = h.events.map((ev) => ({ kind: 'event', sub: 0, from: ev.from, to: ev.to || ev.from, after: ev.text, title: ev.text + ' ' + rangeOf(ev.from, ev.to) }));
-    h.plans.forEach((pl) => { if (pl.bar) plans.push({ kind: 'plan', sub: h.events.length ? 1 : 0, from: pl.bar.from, to: pl.bar.to, overdue: pl.overdue, color: missionColor(pl.id), text: pl.id + ' planned', title: pl.text + ': ' + pl.id + ' ' + pl.title + (pl.overdue ? ' (the date has passed)' : ''), attrs: { 'data-open': pl.id } }); });
+    h.plans.forEach((pl) => { if (pl.bar) plans.push({ kind: 'plan', sub: h.events.length ? 1 : 0, from: pl.bar.from, to: pl.bar.to, overdue: pl.overdue, color: missionColor(pl.id), text: pl.id + ' planned', title: pl.text + ': ' + pl.id + ' ' + pl.title + (pl.overdue ? ' (the date has passed)' : ''), attrs: { 'data-open': pl.id }, drag: { c: 'next', name: h.name, id: pl.id, i: pl.idx, from: pl.from, to: '', end: pl.bar.to, edges: '' } }); });
     lanes.push({ label: 'Plans', items: plans });
     return lanes;
   }
@@ -829,11 +832,11 @@ import * as TL from './timelines.js';
       side += '<label>Last day on the team<input class="field" type="date" data-pf="left" value="' + esc(p.left) + '"></label>';
       side += '<h2>Next</h2>' + (p.next.map((n) => entryRow(esc(n.id + (M[n.id] ? ' ' + M[n.id].title : '')) + (n.from ? ' (from ' + dateOf(n.from) + ')' : ''), 'next', n.id, !!n.from && n.from < t && M[n.id] && M[n.id].status !== 'done')).join('') || '<div class="none">Nothing planned.</div>') +
         (open.length ? addForm('next', '<select class="field" name="id" aria-label="Mission">' + open.map((id) => '<option value="' + esc(id) + '">' + esc(id + ' ' + M[id].title) + '</option>').join('') + '</select><input class="field" type="date" name="from" aria-label="Planned start, optional">', 'Plan it') : '');
-      side += '<h2>Goals</h2>' + (p.goals.map((g, i) => entryRow(esc(g.text) + (g.by ? ' (by ' + dateOf(g.by) + ')' : ''), 'goal', i)).join('') || '<div class="none">No goals.</div>') +
+      side += '<h2>Goals</h2>' + (p.goals.map((g) => entryRow(esc(g.text) + (g.by ? ' (by ' + dateOf(g.by) + ')' : ''), 'goal', g.idx)).join('') || '<div class="none">No goals.</div>') +
         addForm('goal', '<input class="field" name="text" placeholder="Goal" aria-label="Goal"><input class="field" type="date" name="by" aria-label="By, optional">', 'Add goal');
-      side += '<h2>Events</h2>' + (p.events.map((ev, i) => entryRow(esc(ev.text) + ' ' + rangeOf(ev.from, ev.to === ev.from ? '' : ev.to).replace(/ on$/, ''), 'event', i)).join('') || '<div class="none">No events.</div>') +
+      side += '<h2>Events</h2>' + (p.events.map((ev) => entryRow(esc(ev.text) + ' ' + rangeOf(ev.from, ev.to === ev.from ? '' : ev.to).replace(/ on$/, ''), 'event', ev.idx)).join('') || '<div class="none">No events.</div>') +
         addForm('event', '<input class="field" name="text" placeholder="Event, for example a course" aria-label="Event"><div class="row"><input class="field" type="date" name="from" aria-label="From"><input class="field" type="date" name="to" aria-label="To, optional"></div>', 'Add event');
-      side += '<h2>Absences</h2>' + (p.away.map((a, i) => entryRow(esc((a.reason || 'away') + ', ') + (a.to ? esc(rangeOf(a.from, a.to)) : 'from ' + esc(dateOf(a.from)) + ', back unknown'), 'away', i)).join('') || '<div class="none">None recorded.</div>') +
+      side += '<h2>Absences</h2>' + (p.away.map((a) => entryRow(esc((a.reason || 'away') + ', ') + (a.to ? esc(rangeOf(a.from, a.to)) : 'from ' + esc(dateOf(a.from)) + ', back unknown'), 'away', a.idx)).join('') || '<div class="none">None recorded.</div>') +
         addForm('away', '<div class="row"><input class="field" type="date" name="from" aria-label="From"><input class="field" type="date" name="to" aria-label="To, empty when the return is unknown"></div><input class="field" name="reason" list="kinds" placeholder="vacation, sick, reserve duty, course" aria-label="Kind of absence" autocomplete="off"><datalist id="kinds"><option value="vacation"></option><option value="sick"></option><option value="reserve duty"></option><option value="course"></option></datalist>', 'Add absence');
     }
 
@@ -1092,6 +1095,32 @@ import * as TL from './timelines.js';
       }
     });
   }
+
+  // Does the entry a dragged bar was drawn from still read as it did? Looked up in the server's state, not the page's.
+  const sameList = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  let freshState = null;
+  function verifyBar(meta) {
+    return enqueue(async () => {
+      const res = await api('/api/state', { cache: 'no-store' });
+      const data = await res.json();
+      freshState = data;
+      let e;
+      if (meta.c === 'period' || meta.c === 'blocked') {
+        const m = (data.missions || []).find((x) => x.id === meta.id);
+        e = m && (meta.c === 'period' ? m.periods : m.blocked)[meta.i];
+        return !!e && e.from === meta.from && e.to === meta.to && (meta.c === 'blocked' || sameList(e.people, meta.people));
+      }
+      const p = H.findPerson(data, meta.name);
+      e = p && p[meta.c].find((x) => x.idx === meta.i);
+      return !!e && e.from === meta.from && (meta.c === 'next' ? e.id === meta.id : e.to === meta.to);
+    });
+  }
+  function barStale() {
+    showError('The data changed, try again.');
+    if (freshState) setState(freshState);
+    render();
+  }
+  attachDrag({ send, verify: verifyBar, stale: barStale, begin: () => { barHeld = true; }, end: () => { barHeld = false; flushPending(); } });
 
   /* ---- start ---- */
   const savedView = store.get('view'), savedTheme = store.get('theme');

@@ -9,6 +9,20 @@ const M = (id, o = {}) => ({ id, title: 'Title ' + id, status: 'working', length
 const away = (from, to, reason = 'vacation') => ({ from, to, reason });
 const state = (people, missions) => ({ people, missions, order: missions.map((m) => m.id) });
 
+test('stretches, blocked gaps and plans carry the index the board needs to change them', () => {
+  const t = '2026-11-27';
+  const m = M('M-001', { length: 'short', periods: [{ from: '2026-10-01', to: '2026-10-05', people: null }, { from: '2026-10-10', to: '2026-10-12', people: ['Dana'] }], blocked: [{ from: '2026-10-06', to: '2026-10-08' }] });
+  const s = state([P('Dana', { next: [{ id: 'M-002', from: '', idx: 0 }, { id: 'M-001', from: '2026-12-06', idx: 3 }] })], [m, M('M-002', { status: 'start' })]);
+  const mine = H.stretches(s, 'Dana', t);
+  assert.equal(mine.length, 1);
+  assert.equal(mine[0].idx, 1);
+  assert.deepEqual(mine[0].people, ['Dana']);
+  const h = H.missionHistory(s, 'M-001', t);
+  assert.deepEqual(h.stretches.map((x) => x.idx), [0, 1]);
+  assert.deepEqual(h.gaps.filter((g) => g.kind === 'blocked').map((g) => g.idx), [0]);
+  assert.deepEqual(h.plans.map((p) => p.idx), [3]);
+});
+
 test('absence notes: back on the first workday, weekday within a week, date after, unknown when open', () => {
   const fri = '2026-11-27';
   // Thu..Fri: Fri and Sat are not workdays, so the person is back on Sunday.

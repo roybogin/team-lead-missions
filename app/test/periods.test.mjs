@@ -290,7 +290,7 @@ test('adding a person whose next: names the mission removes that line in the sam
   // someone else's plan for the mission stays, and a person with no plan changes nothing
   const r2 = await ok(dir, { type: 'person', id: 'M-013', add: 'me' });
   assert.deepEqual(r2.lines, ['M-013 who+: me']);
-  assert.deepEqual(r2.state.people.find((p) => p.name === 'Amir').next, [{ id: 'M-013', from: '2027-01-04' }]);
+  assert.deepEqual(r2.state.people.find((p) => p.name === 'Amir').next, [{ id: 'M-013', from: '2027-01-04', idx: 0 }]);
   // reserve and the new-mission path do not touch plans
   const r3 = await ok(dir, { type: 'new', title: 'x', people: ['Amir'] });
   assert.ok(!r3.lines.some((l) => /next-/.test(l)));

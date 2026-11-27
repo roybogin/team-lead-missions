@@ -438,7 +438,9 @@ const PERSON_PARSERS = { away: parseAway, next: parseNext, goal: parseGoal, even
 
 // The public shape of one person. Lines that cannot be read are left out (personProblems reports them).
 export function personFromDoc(folder, doc) {
-  const list = (key) => getValues(doc, key).map(PERSON_PARSERS[key]).filter(Boolean);
+  // Each entry carries `idx`, its place among the raw lines of its key: the number the change engine counts by,
+  // so an unreadable line in front never shifts it.
+  const list = (key) => getValues(doc, key).map((v, idx) => { const x = PERSON_PARSERS[key](v); return x ? { ...x, idx } : null; }).filter(Boolean);
   return {
     name: getValue(doc, 'name'),
     folder,

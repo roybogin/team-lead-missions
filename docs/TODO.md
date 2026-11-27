@@ -8,10 +8,6 @@ purpose: actionable task backlog — grep '^## ' for the index
 
 Order is priority: the top unblocked task is next. Done tasks live in TODO-ARCHIVE.md. The contract for all of them is [DESIGN.md](DESIGN.md).
 
-## Fix mistakes by dragging on the timelines
-On the team timeline, mission timeline and the person page lanes: drag a bar to shift its dates, drag either end to stretch or shorten it. Works for work periods, absences, dated `next:` plans and blocked ranges. On the team timeline, dropping a work bar on another person's row changes who worked it (the period's names: that person out, the other in). Each drop sends the existing changes (`period` set with dates or `people`, `person-entry` set, `blocked` set) through `/api/apply`, so it is logged and undoable; a refused drop snaps back and shows the error. Dates snap to whole days. Add the rules to DESIGN.md "Board" first.
-Done when: browser checks stretch a work bar, move an absence, move a bar to another person, and see each change in the files; undo restores them.
-
 
 ## Add an AI summary to each mission (blocked: user — how a program reaches GLM on the work machine)
 A "Summarise" button on the mission page sends the mission (fields, notes, mails, periods, partners) to GLM and shows its answer: where it stands, what to do next and when, and what could be done earlier. The summary is saved with its date (in the mission folder, logged and undoable) and marked stale when the mission changed since. This breaks the "no network calls" rule, so DESIGN.md needs an exception first: only to the one configured GLM address, off unless set, and never sending people data (absences, person notes). Needed from the user, found on the work machine: the address and format (for example an OpenAI-style `/v1/chat/completions`), or a command, and where the key is kept.

@@ -891,6 +891,206 @@ async function cycleAndReload() {
   must(after.view === 'timeline' && after.head === 'Mission timeline' && after.year === 'true' && after.pressed === 'timeline', 'after reload: ' + JSON.stringify(after));
 }
 
+// ---------- fixing dates by dragging bars ----------
+// The change log is not part of "restored": an undo adds its own entry to it.
+const snapNoLog = async () => { const o = JSON.parse(await snapshot()); delete o['changes.jsonl']; return JSON.stringify(o); };
+let dragRefusals = 0;
+// The server watches the folder for renames, as the program and the command line write; a hand edit is written the same way here.
+async function writeLikeTheProgram(file, text) { const tmp = file + '.tmp'; await fs.writeFile(tmp, text); await fs.rename(tmp, file); }
+// Press a bar (picked by a test on its data-drag), move it `days` whole days, optionally onto a person's row, and release.
+async function barDrag(scroller, test, grip, days, opts = {}) {
+  const spot = await ev(`(() => {
+    const sc = document.querySelector(${JSON.stringify(scroller)});
+    const gs = [...sc.querySelectorAll('g.b[data-drag]')].filter((g) => { const m = JSON.parse(g.getAttribute('data-drag')); return (${test})(m); });
+    if (gs.length !== 1) return { n: gs.length };
+    // a long bar's middle may be far off: bring the end that is grabbed into view, with room to move
+    gs[0].scrollIntoView({ block: 'center', inline: ${JSON.stringify(grip === 'start' ? 'start' : grip === 'end' ? 'end' : 'center')} });
+    sc.scrollLeft += ${grip === 'start' ? -80 : grip === 'end' ? 80 : 0};
+    const r = gs[0].querySelector('rect').getBoundingClientRect();
+    return { n: 1, l: r.left, r: r.right, y: r.top + r.height / 2, px: parseFloat(gs[0].ownerSVGElement.getAttribute('data-px')) };
+  })()`);
+  must(spot.n === 1, `${spot.n} bars match ${test}`);
+  const x0 = grip === 'start' ? spot.l + 2 : grip === 'end' ? spot.r - 2 : (spot.l + spot.r) / 2;
+  let y1 = spot.y;
+  if (opts.band) {
+    const b = await need(`${scroller} .band[data-band="${opts.band}"]`);
+    y1 = b.y + b.h / 2;
+  }
+  const x1 = x0 + days * spot.px;
+  await mouse('mouseMoved', x0, spot.y, { button: 'none', buttons: 0 });
+  await mouse('mousePressed', x0, spot.y);
+  for (let i = 1; i <= 4; i++) await mouse('mouseMoved', x0 + (x1 - x0) * i / 4, spot.y + (y1 - spot.y) * i / 4, { button: 'left', buttons: 1 });
+  if (opts.beforeRelease) await opts.beforeRelease();
+  await mouse('mouseReleased', x1, y1);
+}
+const periodsOf = async (id) => headerValue(await disk.mission(id), 'periods');
+const awayOf = async (folder) => (await disk.read(`people/${folder}/person.md`)).split('\n').filter((l) => /^away:/.test(l));
+async function undoTo(before, what) {
+  await click('#undo');
+  await waitDisk(async () => (await snapNoLog()) === before, 4000, what + ' restored by undo');
+}
+
+check('41 team timeline: stretch a work bar, move an absence, move a bar to another person; each lands in the files and undo restores it', async () => {
+  await toBoard();
+  viewBefore = (await ev(`localStorage.getItem('mission-board-view')`)) || 'status';
+  try {
+    await showTimeline('team');
+    await waitFor(`document.getElementById('tl-scroll').scrollLeft > 0`, 4000, 'the timeline to open scrolled');
+    const clean = await snapNoLog();
+    // stretch: the end of M-007's second period (Amir) two days later
+    await barDrag('#tl-scroll', `(m) => m.c === 'period' && m.id === 'M-007' && m.i === 1`, 'end', 2);
+    await waitDisk(async () => (await periodsOf('M-007')) === '2026-09-01..2026-09-19, 2026-10-20..2026-11-02 (Amir)', 4000, 'M-007 periods stretched');
+    await waitFor(`[...document.querySelectorAll('#tl-scroll g.b[data-drag]')].some((g) => JSON.parse(g.getAttribute('data-drag')).to === '2026-11-02')`, 4000, 'the stretched bar on the page');
+    await undoTo(clean, 'the stretch');
+    // shorten from the start edge: first day of the same period two days later
+    await barDrag('#tl-scroll', `(m) => m.c === 'period' && m.id === 'M-007' && m.i === 1`, 'start', 2);
+    await waitDisk(async () => (await periodsOf('M-007')) === '2026-09-01..2026-09-19, 2026-10-22..2026-10-31 (Amir)', 4000, 'M-007 period shortened from the start');
+    await undoTo(clean, 'the shortening');
+    // move an absence: Noa's reserve duty two days later
+    await barDrag('#tl-scroll', `(m) => m.c === 'away' && m.name === 'Noa'`, 'move', 2);
+    await waitDisk(async () => (await awayOf('noa')).join() === 'away: 2026-12-03..2026-12-05 | reserve duty', 4000, "Noa's absence moved");
+    await undoTo(clean, 'the absence move');
+    // move a dated plan: Noa's M-010 a week later
+    await barDrag('#tl-scroll', `(m) => m.c === 'next' && m.name === 'Noa'`, 'move', 7);
+    await waitDisk(async () => (await disk.read('people/noa/person.md')).includes('next: M-010 | 2026-12-13'), 4000, "Noa's plan moved");
+    await undoTo(clean, 'the plan move');
+    // move a bar to another person's row, and two days later in the same drop
+    await barDrag('#tl-scroll', `(m) => m.c === 'period' && m.id === 'M-007' && m.i === 1`, 'move', 2, { band: 'Yael' });
+    await waitDisk(async () => (await periodsOf('M-007')) === '2026-09-01..2026-09-19, 2026-10-22..2026-11-02 (Yael)', 4000, 'M-007 period moved to Yael');
+    await waitFor(`[...document.querySelectorAll('#tl-scroll g.b[data-drag]')].some((g) => { const m = JSON.parse(g.getAttribute('data-drag')); return m.id === 'M-007' && m.i === 1 && m.src === 'Yael'; })`, 4000, "the bar on Yael's row");
+    await undoTo(clean, 'the move to another person');
+    // a bar shared by two people: the one dragged leaves, the other stays
+    await barDrag('#tl-scroll', `(m) => m.c === 'period' && m.id === 'M-002' && m.i === 1 && m.src === 'Amir'`, 'move', 0, { band: 'Yael' });
+    await waitDisk(async () => (await periodsOf('M-002')) === '2026-10-12..2026-11-08 (Amir), 2026-11-09.. (Noa, Yael)', 4000, 'M-002 shared period: Amir out, Yael in');
+    await undoTo(clean, 'the shared move');
+    must((await checkData(dataDir)).ok, 'check reports problems after the drags');
+  } finally {
+    await click(`.switch button[data-view="${viewBefore}"]`);
+    await waitFor(`document.querySelectorAll('.card').length > 0 && !document.getElementById('tl-scroll')`, 4000, 'the cards again');
+  }
+});
+
+check('42 mission timeline and the person page: a blocked range and an absence move; a click still opens; a refused drop snaps back with the error', async () => {
+  await toBoard();
+  try {
+    await showTimeline('timeline');
+    await waitFor(`document.getElementById('tl-scroll').scrollLeft > 0`, 4000, 'the timeline to open scrolled');
+    const clean = await snapNoLog();
+    // blocked range of M-003 starts two days earlier
+    await barDrag('#tl-scroll', `(m) => m.c === 'blocked' && m.id === 'M-003'`, 'start', -2);
+    await waitDisk(async () => headerValue(await disk.mission('M-003'), 'blocked') === '2026-11-17..', 4000, 'M-003 blocked range starts earlier');
+    await undoTo(clean, 'the blocked range');
+    // a plain click on a bar still opens the mission
+    await click('#tl-scroll g.work[data-open="M-004"]');
+    await waitFor(`!document.getElementById('pageview').hidden && document.title.startsWith('M-004')`, 4000, 'the M-004 page after a click');
+    must((await snapNoLog()) === clean, 'a click changed files');
+    await toBoard();
+    await waitFor(`document.querySelector('#tl-scroll svg.lanes')`, 4000, 'the timeline after Back');
+    // a drop the server refuses: Yael left the team on 1 Oct, so she cannot be named on a period that runs past it
+    await click('.switch button[data-view="team"]');
+    await waitFor(`document.querySelector('#tl-scroll .band[data-band="Yael"]')`, 4000, 'the team timeline');
+    must((await ev(`fetch('/api/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ changes: [{ type: 'person-set', name: 'Yael', field: 'left', value: '2026-10-01' }] }) }).then((r) => r.status)`)) === 200, 'could not set the left date');
+    await waitFor(`document.querySelector('#tl-labels g.dim[data-person="Yael"]')`, 4000, 'Yael dimmed');
+    const kept = await snapNoLog();
+    dragRefusals++;
+    await barDrag('#tl-scroll', `(m) => m.c === 'period' && m.id === 'M-007' && m.i === 1`, 'move', 0, { band: 'Yael' });
+    await waitFor(`!document.getElementById('errbar').hidden && /left the team/.test(document.getElementById('errtext').textContent)`, 4000, 'the refusal on the page');
+    must((await snapNoLog()) === kept, 'a refused drop changed the files');
+    await waitFor(`!document.querySelector('#tl-scroll g[transform]')`, 4000, 'the bar to snap back');
+    await ev(`document.getElementById('errclose').click()`);
+    await toBoard();
+    await undoTo(clean, 'the left date');
+    await click('.switch button[data-view="timeline"]');
+    await waitFor(`document.querySelector('#tl-scroll svg.lanes')`, 4000, 'the mission timeline');
+    // the person page: Amir's holiday starts three days earlier
+    await click('.switch button[data-view="team"]');
+    await waitFor(`document.querySelector('#tl-labels g[data-person="Amir"]')`, 4000, 'the team timeline');
+    await click('#tl-labels g[data-person="Amir"]');
+    await waitFor(`document.getElementById('person-name') && document.getElementById('person-name').textContent === 'Amir' && document.querySelector('#lanes g.b[data-drag]')`, 4000, 'the Amir page');
+    await barDrag('#lanes', `(m) => m.c === 'away' && m.i === 1`, 'start', -3);
+    await waitDisk(async () => (await awayOf('amir')).join() === 'away: 2026-11-26..2026-11-27 | sick,away: 2026-12-17..2027-01-03 | vacation', 4000, "Amir's holiday starts earlier");
+    await toBoard();
+    await undoTo(clean, 'the person page drag');
+  } finally {
+    await toBoard();
+    await click(`.switch button[data-view="${viewBefore}"]`);
+    await waitFor(`document.querySelectorAll('.card').length > 0 && !document.getElementById('tl-scroll')`, 4000, 'the cards again');
+  }
+});
+
+check('43 an absence with no return date drags by its start without crossing anything; a drop on data that changed meanwhile is not applied', async () => {
+  await toBoard();
+  try {
+   
+    await showTimeline('team');
+    await waitFor(`document.getElementById('tl-scroll').scrollLeft > 0`, 4000, 'the timeline to open scrolled');
+    const clean = await snapNoLog();
+    const apply = (change) => ev(`fetch('/api/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ changes: [${JSON.stringify(change)}] }) }).then((r) => r.status)`);
+    must((await apply({ type: 'person-entry', name: 'Yael', kind: 'away', add: { from: '2026-12-28', reason: 'sick' } })) === 200, 'could not add the open absence');
+    await waitFor(`[...document.querySelectorAll('#tl-scroll g.b[data-drag]')].some((g) => { const m = JSON.parse(g.getAttribute('data-drag')); return m.c === 'away' && m.name === 'Yael' && m.i === 1; })`, 4000, 'the open absence on the page');
+    await barDrag('#tl-scroll', `(m) => m.c === 'away' && m.name === 'Yael' && m.i === 1`, 'start', -2);
+    await waitDisk(async () => (await awayOf('yael')).join() === 'away: 2026-11-29..2026-12-03 | vacation,away: 2026-12-26.. | sick', 4000, 'the open absence starting earlier');
+    await barDrag('#tl-scroll', `(m) => m.c === 'away' && m.name === 'Yael' && m.i === 1`, 'start', 5);
+    await waitDisk(async () => (await awayOf('yael')).join() === 'away: 2026-11-29..2026-12-03 | vacation,away: 2026-12-31.. | sick', 4000, 'the open absence starting later');
+    await click('#undo'); await click('#undo');
+    await click('#undo');
+    await waitDisk(async () => (await snapNoLog()) === clean, 4000, 'the open absence undone');
+    // the page has answered the last undo (its reply clears the error bar), so nothing late can hide the message below
+    await waitFor(`![...document.querySelectorAll('#tl-scroll g.b[data-drag]')].some((g) => { const m = JSON.parse(g.getAttribute('data-drag')); return m.c === 'away' && m.name === 'Yael' && m.i === 1; })`, 4000, 'the page to show the undo');
+    await ev(`document.getElementById('errclose').click()`);
+    // stale: while a bar is held, a period is put in front of it, so its number would name another period
+    const file = path.join(dataDir, 'missions', 'M-007', 'mission.md');
+    const original = await fs.readFile(file, 'utf8');
+    const line = 'periods: 2026-09-01..2026-09-19, 2026-10-20..2026-10-31 (Amir)';
+    const edited = original.replace(line, 'periods: 2026-08-01..2026-08-05 (Amir), 2026-09-01..2026-09-19, 2026-10-20..2026-10-31 (Amir)');
+    const hasThree = `fetch('/api/state').then((r) => r.json()).then((s) => s.missions.find((m) => m.id === 'M-007').periods.length === 3)`;
+    const loggedBefore = (await disk.read('changes.jsonl')).length;
+    try {
+      await barDrag('#tl-scroll', `(m) => m.c === 'period' && m.id === 'M-007' && m.i === 1`, 'move', 3, {
+        beforeRelease: async () => { await writeLikeTheProgram(file, edited); await waitFor(hasThree, 4000, 'the server to see the edited file'); },
+      });
+      await waitFor(`!document.getElementById('errbar').hidden && /data changed, try again/.test(document.getElementById('errtext').textContent)`, 4000, 'the stale message');
+      must((await fs.readFile(file, 'utf8')) === edited, 'a drop on changed data rewrote the file');
+      must((await disk.read('changes.jsonl')).length === loggedBefore, 'a drop on changed data was logged');
+      await waitFor(`!document.querySelector('#tl-scroll g[transform]')`, 4000, 'the bar to snap back');
+    } finally {
+      await writeLikeTheProgram(file, original);
+      await waitFor(`fetch('/api/state').then((r) => r.json()).then((s) => s.missions.find((m) => m.id === 'M-007').periods.length === 2)`, 4000, 'the server to see the restored file');
+      await ev(`document.getElementById('errclose').click()`);
+      // the page itself must show the restored periods before anything else drags on them
+      await waitFor(`[...document.querySelectorAll('#tl-scroll g.b[data-drag]')].some((g) => { const m = JSON.parse(g.getAttribute('data-drag')); return m.c === 'period' && m.id === 'M-007' && m.i === 1 && m.to === '2026-10-31'; })`, 4000, 'the page to show the restored periods');
+    }
+  } finally {
+    await click(`.switch button[data-view="${viewBefore}"]`);
+    await waitFor(`document.querySelectorAll('.card').length > 0 && !document.getElementById('tl-scroll')`, 4000, 'the cards again');
+  }
+});
+
+check('44 a work bar dragged on the mission timeline and on the person page changes the file and undo restores it', async () => {
+  await toBoard();
+  try {
+    await showTimeline('timeline');
+    await waitFor(`document.getElementById('tl-scroll').scrollLeft > 0`, 4000, 'the timeline to open scrolled');
+    const clean = await snapNoLog();
+    await barDrag('#tl-scroll', `(m) => m.c === 'period' && m.id === 'M-007' && m.i === 1`, 'end', 2);
+    await waitDisk(async () => (await periodsOf('M-007')) === '2026-09-01..2026-09-19, 2026-10-20..2026-11-02 (Amir)', 4000, 'M-007 stretched on the mission timeline');
+    await undoTo(clean, 'the mission timeline drag');
+    await waitFor(`[...document.querySelectorAll('#tl-scroll g.b[data-drag]')].some((g) => { const m = JSON.parse(g.getAttribute('data-drag')); return m.id === 'M-007' && m.i === 1 && m.to === '2026-10-31'; })`, 4000, 'the page to show the undo');
+    await click('.switch button[data-view="team"]');
+    await waitFor(`document.querySelector('#tl-labels g[data-person="Amir"]')`, 4000, 'the team timeline');
+    await click('#tl-labels g[data-person="Amir"]');
+    await waitFor(`document.getElementById('person-name') && document.getElementById('person-name').textContent === 'Amir' && document.querySelector('#lanes g.b[data-drag]')`, 4000, 'the Amir page');
+    await barDrag('#lanes', `(m) => m.c === 'period' && m.id === 'M-007' && m.i === 1`, 'end', 4);
+    await waitDisk(async () => (await periodsOf('M-007')) === '2026-09-01..2026-09-19, 2026-10-20..2026-11-04 (Amir)', 4000, 'M-007 stretched on the person page');
+    await toBoard();
+    await undoTo(clean, 'the person page drag');
+  } finally {
+    await toBoard();
+    await click(`.switch button[data-view="${viewBefore}"]`);
+    await waitFor(`document.querySelectorAll('.card').length > 0 && !document.getElementById('tl-scroll')`, 4000, 'the cards again');
+  }
+});
+
 check('31 mission page: period names, and a "who?" period filled in inline lands in mission.md', async () => {
   await click('.card[data-id="M-014"]');
   await waitFor(`!document.getElementById('pageview').hidden && document.querySelector('[data-pwho]')`);
@@ -1005,7 +1205,7 @@ check('37 /lib serves only history.mjs and format.mjs', async () => {
 
 check('17 no page exceptions or console errors', async () => {
   must(problems.length === 0, problems.join(' || '));
-  must(refusals === 1 + conflictRefusals, `${refusals} refused requests were logged by Chrome, expected the one from check 6 and ${conflictRefusals} notes conflicts`);
+  must(refusals === 1 + conflictRefusals + dragRefusals, `${refusals} refused requests were logged by Chrome, expected the one from check 6, ${conflictRefusals} notes conflicts and ${dragRefusals} refused drops`);
   must(mailRefusals === 1, `${mailRefusals} refused mail uploads were logged by Chrome, expected exactly the one from check 21`);
 });
 
