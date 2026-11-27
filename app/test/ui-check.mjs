@@ -1210,7 +1210,7 @@ check('17 no page exceptions or console errors', async () => {
 });
 
 // ---------- the lock (these run last: they leave the page and come back) ----------
-check('38 login page: a wrong password is refused, the right one opens the board, Lock goes back to the login page', async () => {
+check('45 login page: a wrong password is refused, the right one opens the board, Lock goes back to the login page', async () => {
   await click('#lock');
   await waitFor(`location.pathname === '/login' && !!document.getElementById('loginform')`, 8000, 'the login page after Lock');
   must(await ev(`getComputedStyle(document.body).backgroundColor !== 'rgba(0, 0, 0, 0)'`), 'the login page has no background');
@@ -1225,7 +1225,7 @@ check('38 login page: a wrong password is refused, the right one opens the board
   must(await ev(`location.pathname === '/' && !!document.getElementById('lock')`), 'the board did not open after login');
 });
 
-check('39 a 401 in the middle of a session (a restarted server) sends the board to the login page', async () => {
+check('46 a 401 in the middle of a session (a restarted server) sends the board to the login page', async () => {
   await cdp.send('Network.enable');
   await cdp.send('Network.deleteCookies', { name: 'board_session', url: base });
   await typeInto('#cmdtext', 'M-010 to top');
@@ -1276,7 +1276,7 @@ async function main() {
       if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') problems.push('console.error: ' + msg.params.args.map((a) => a.value ?? a.description).join(' '));
       // Chrome logs every HTTP 400 as a console error. Check 6 provokes exactly one refused change on purpose.
       const refusal = msg.method === 'Log.entryAdded' && /status of 400/.test(msg.params.entry.text) && /\/api\/apply$/.test(msg.params.entry.url || '');
-      // A locked board answers 401 on purpose (checks 38 and 39); Chrome logs those too.
+      // A locked board answers 401 on purpose (checks 45 and 46); Chrome logs those too.
       if (msg.method === 'Log.entryAdded' && /status of 401/.test(msg.params.entry.text)) lockedAnswers++;
       else if (refusal) refusals++;
       else if (msg.method === 'Log.entryAdded' && /status of 400/.test(msg.params.entry.text) && /\/api\/missions\/M-\d+\/mails\?/.test(msg.params.entry.url || '')) mailRefusals++;
