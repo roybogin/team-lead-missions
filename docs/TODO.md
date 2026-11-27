@@ -13,10 +13,6 @@ Order is priority: the top unblocked task is next. Done tasks live in TODO-ARCHI
 A "Summarise" button on the mission page sends the mission (fields, notes, mails, periods, partners) to GLM and shows its answer: where it stands, what to do next and when, and what could be done earlier. The summary is saved with its date (in the mission folder, logged and undoable) and marked stale when the mission changed since. This breaks the "no network calls" rule, so DESIGN.md needs an exception first: only to the one configured GLM address, off unless set, and never sending people data (absences, person notes). Needed from the user, found on the work machine: the address and format (for example an OpenAI-style `/v1/chat/completions`), or a command, and where the key is kept.
 Done when: on the sample with a stand-in GLM, Summarise saves and shows a summary, a later change marks it stale, and with GLM unreachable the button says why and nothing else breaks.
 
-## Give the sample a year of invented history
-The sample's work all sits in October to December, so the timelines show a sparse right edge and the year zoom looks empty; idle gaps, parallel sub-lanes, a person who left and a stretch with an unknown name are hardly exercised. Add invented older periods, a leaver and a second blocked range, then update the tests and screenshots that count them.
-Done when: both timelines on the sample look like mockups A and B in a year zoom, a leaver row is dimmed, and all tests and browser checks pass.
-
 ## Board misses in-place file edits
 The server's folder watcher misses in-place writes to a file it has already seen replaced by rename, so the board does not refresh when someone edits a mission file in an editor that writes in place.
 Done when: a test edits a file in place after an atomic write and the board refreshes.

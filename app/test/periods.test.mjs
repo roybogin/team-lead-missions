@@ -311,7 +311,7 @@ test('person-rename changes the header, the people: and the periods: of every mi
   const dir = await freshCopy();
   const before = await texts(dir);
   const r = await ok(dir, parseChangeText('Amir rename: Amir Levi', null).changes);
-  assert.deepEqual(r.lines, ['Amir name: Amir → Amir Levi (on 3 missions)']);
+  assert.deepEqual(r.lines, ['Amir name: Amir → Amir Levi (on 7 missions)']);
   assert.ok((await read(dir, 'people/amir/person.md')).startsWith('---\nname: Amir Levi\n'), 'the folder keeps its name');
   assert.equal(await headerLine(dir, 'M-002', 'people'), 'people: Amir Levi, Noa');
   assert.equal(await headerLine(dir, 'M-002', 'periods'), 'periods: 2026-10-12..2026-11-08 (Amir Levi), 2026-11-09.. (Amir Levi, Noa)');
@@ -334,6 +334,6 @@ test('person-rename: a name that is not allowed, a clash, the reserve person, an
   await refused(dir, { type: 'person-rename', name: 'reserve', to: 'Outsiders' }, /reserve person/);
   assert.deepEqual((await ok(dir, { type: 'person-rename', name: 'Amir', to: 'Amir' })).lines, []);
   const r = await ok(dir, { type: 'person-rename', name: 'amir', to: 'AMIR' });
-  assert.deepEqual(r.lines, ['Amir name: Amir → AMIR (on 3 missions)']);
+  assert.deepEqual(r.lines, ['Amir name: Amir → AMIR (on 7 missions)']);
   assert.match(parseChangeLine('Amir rename:', null).error, /Write it as: Amir rename:/);
 });

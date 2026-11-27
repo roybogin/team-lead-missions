@@ -205,13 +205,13 @@ const checks = [];
 const check = (name, fn) => checks.push({ name, fn });
 const must = (cond, msg) => { if (!cond) throw new Error(msg); };
 
-check('1 board loads: 14 open cards, 1 done, next mission headline', async () => {
+check('1 board loads: 14 open cards, 7 done, next mission headline', async () => {
   const open = await ev(`document.querySelectorAll('#board .card').length`);
   const done = await ev(`document.querySelectorAll('#donebar .card').length`);
   const head = await ev(`document.querySelector('#next h1').textContent.trim()`);
   const title = headerValue(await disk.mission('M-009'), 'title');
   must(open === 14, `${open} open cards, expected 14`);
-  must(done === 1, `${done} cards in the done bar, expected 1`);
+  must(done === 7, `${done} cards in the done bar, expected 7`);
   must(head === title, `headline "${head}", expected "${title}"`);
   await shot('board-by-status');
 });
@@ -260,7 +260,7 @@ check('5 done bar: drag a card onto it', async () => {
   const st = headerValue(await disk.mission('M-004'), 'status');
   must(st === 'done', `mission.md says status: ${st}`);
   must(!(await disk.order()).includes('M-004'), 'M-004 is still in order.txt');
-  must((await ev(`document.querySelectorAll('#donebar .card').length`)) === 2, 'done bar does not hold 2 cards');
+  must((await ev(`document.querySelectorAll('#donebar .card').length`)) === 8, 'done bar does not hold 8 cards');
   await shot('after-done-drag');
 });
 
@@ -388,16 +388,16 @@ check('11 undo reverts the last change on disk and on the page', async () => {
   await click('[data-back]');
 });
 
-check('12 new mission: folder M-016 exists and its page opens', async () => {
+check('12 new mission: folder M-022 exists and its page opens', async () => {
   await click('#newbtn');
   await typeInto('#new-title', 'Check the printer queue');
   await ev(`(() => { const s = document.getElementById('new-length'); s.value = 'medium'; })()`);
   await shot('new-mission-form');
   await click('#new-create');
-  await waitDisk(() => disk.exists('missions/M-016/mission.md'), 4000, 'missions/M-016/mission.md');
-  const text = await disk.mission('M-016');
-  must(headerValue(text, 'title') === 'Check the printer queue' && headerValue(text, 'length') === 'medium', 'M-016 header wrong: ' + text.slice(0, 120));
-  await waitFor(`location.hash === '#M-016' && !document.getElementById('pageview').hidden && document.querySelector('.page-title').value === 'Check the printer queue'`, 4000, 'the M-016 page');
+  await waitDisk(() => disk.exists('missions/M-022/mission.md'), 4000, 'missions/M-022/mission.md');
+  const text = await disk.mission('M-022');
+  must(headerValue(text, 'title') === 'Check the printer queue' && headerValue(text, 'length') === 'medium', 'M-022 header wrong: ' + text.slice(0, 120));
+  await waitFor(`location.hash === '#M-022' && !document.getElementById('pageview').hidden && document.querySelector('.page-title').value === 'Check the printer queue'`, 4000, 'the M-022 page');
   await shot('new-mission-page');
   await click('[data-back]');
   await waitFor(`!document.getElementById('boardview').hidden`);
@@ -521,21 +521,21 @@ check('19 a .msg dropped on a mission page is attached to it', async () => {
 });
 
 check('20 two files dropped on the new-mission zone start one mission with both mails', async () => {
-  must(!(await disk.exists('missions/M-017')), 'M-017 exists already');
+  must(!(await disk.exists('missions/M-023')), 'M-023 exists already');
   await ev(`window.__saving = []; new MutationObserver(() => { const h = document.getElementById('drophint'); if (h.classList.contains('saving')) window.__saving.push(h.textContent); }).observe(document.getElementById('drophint'), {childList: true, attributes: true, characterData: true, subtree: true}); true`);
   await dropFiles(['Laptop order.msg', 'Printer queue.eml'], centre('#maildrop'), async () => {
     must(await ev(`document.getElementById('maildrop').classList.contains('fileover') && document.body.classList.contains('filedrag')`), 'the zone is not highlighted');
     must(/start a new mission/.test(await hintText()), 'hint over the zone');
     await shot('files-over-zone');
   });
-  await waitFor(`location.hash === '#M-017' && !document.getElementById('pageview').hidden && document.querySelectorAll('.item[data-mail]').length === 2`, 6000, 'the M-017 page with two mails');
+  await waitFor(`location.hash === '#M-023' && !document.getElementById('pageview').hidden && document.querySelectorAll('.item[data-mail]').length === 2`, 6000, 'the M-023 page with two mails');
   const saving = await ev(`window.__saving`);
   must(saving.includes('Saving 1 of 2: Laptop order.msg…') && saving.includes('Saving 2 of 2: Printer queue.eml…'), 'saving states: ' + JSON.stringify(saving));
-  const text = await disk.mission('M-017');
-  must(headerValue(text, 'title') === 'Laptop order for Noa' && headerValue(text, 'status') === 'start' && headerValue(text, 'length') === 'short', 'M-017 header: ' + text.slice(0, 160));
-  const files = (await disk.list('missions/M-017/mails')).sort();
-  must(files.length === 4 && files.includes('Laptop order.msg') && files.includes('Printer queue.eml'), 'M-017 mails: ' + files.join('|'));
-  must((await disk.order()).slice(-1)[0] === 'M-017', 'M-017 is not last in order.txt');
+  const text = await disk.mission('M-023');
+  must(headerValue(text, 'title') === 'Laptop order for Noa' && headerValue(text, 'status') === 'start' && headerValue(text, 'length') === 'short', 'M-023 header: ' + text.slice(0, 160));
+  const files = (await disk.list('missions/M-023/mails')).sort();
+  must(files.length === 4 && files.includes('Laptop order.msg') && files.includes('Printer queue.eml'), 'M-023 mails: ' + files.join('|'));
+  must((await disk.order()).slice(-1)[0] === 'M-023', 'M-023 is not last in order.txt');
   await shot('new-mission-from-mails');
   await click('[data-back]');
   await waitFor(`!document.getElementById('boardview').hidden`);
@@ -554,7 +554,7 @@ check('21 a damaged .msg and a .pdf are refused with sentences; card drags still
   const id = await ev(`[...document.querySelectorAll('#board .card')].map((c) => c.dataset.id).find((x) => x !== 'M-006')`);
   await dragTo(`.card[data-id="${id}"]`, centre('#donebar'));
   await waitDisk(async () => headerValue(await disk.mission(id), 'status') === 'done', 4000, id + ' done after a card drag');
-  must(!(await disk.exists('missions/M-018')), 'the card drag created a mission');
+  must(!(await disk.exists('missions/M-024')), 'the card drag created a mission');
 });
 
 check('22 "Open" on a link, a note path and a mail original asks the server to open exactly those', async () => {
@@ -770,7 +770,11 @@ check('38 team timeline: a row per person and one for the reserve, bars, absence
   await showTimeline('team');
   await waitFor(`document.getElementById('tl-scroll').scrollLeft > 0`, 4000, 'the timeline to open scrolled');
   const labels = await tlLabels('#tl-labels g.lab');
-  must(labels.join() === 'me,Amir,Noa,Yael,reserve', 'rows: ' + labels.join());
+  must(labels.join() === 'me,Amir,Gil,Noa,Yael,reserve', 'rows: ' + labels.join());
+  const dimmed = await tlLabels('#tl-labels g.lab.dim');
+  must(dimmed.join() === 'Gil', 'dimmed rows (the leaver only): ' + dimmed.join());
+  must((await ev(`document.querySelectorAll('#tl-scroll g.dim g.work').length`)) >= 4, 'the leaver row has too few work bars');
+  must((await ev(`document.querySelectorAll('#tl-scroll g.dim g.away').length`)) >= 2, 'the leaver row has no absence and no left marker');
   const info = await ev(`({
     work: document.querySelectorAll('#tl-scroll g.work').length, away: document.querySelectorAll('#tl-scroll g.away').length,
     cover: document.querySelectorAll('#tl-scroll rect.cover').length, events: document.querySelectorAll('#tl-scroll g.event').length,
@@ -814,7 +818,7 @@ check('39 mission timeline: a row per open mission then done ones, thickness, wh
   const labels = await tlLabels('#tl-labels g.lab');
   must(labels.slice(0, order.length).join() === order.join(), 'open rows are not in importance order: ' + labels.join());
   const done = labels.slice(order.length);
-  must(done.includes('M-015') && done.join() === done.slice().sort((a, b) => (a === 'M-015' ? 1 : b === 'M-015' ? -1 : 0)).join(), 'done rows (M-015 last worked on 6 Nov, after the later ones): ' + done.join());
+  must(done.join() === 'M-004,M-015,M-019,M-021,M-020,M-017,M-016,M-018', 'done rows, latest last day of work first (M-004 was done by check 5): ' + done.join());
   const info = await ev(`(() => {
     const q = (s) => [...document.querySelectorAll('#tl-scroll ' + s)];
     const rows = (s, id) => q(s + '[data-open="' + id + '"]');
@@ -828,6 +832,7 @@ check('39 mission timeline: a row per open mission then done ones, thickness, wh
       blockedClass: rows('g.blocked', 'M-008').map((g) => g.getAttribute('class')),
       idleClass: rows('g.idle', 'M-007').map((g) => g.getAttribute('class')),
       plan: rows('g.plan', 'M-010').length,
+      history: ['g.blocked:M-017', 'g.idle:M-017', 'g.unknown:M-018'].map((k) => k + '=' + rows(k.split(':')[0], k.split(':')[1]).length),
       warn: [...document.querySelectorAll('#tl-warn li')].map((l) => l.textContent),
       warnFirst: !!document.querySelector('#tl-warn') && document.querySelector('#tl-warn').compareDocumentPosition(document.querySelector('.tl')) & 4,
       title: document.querySelector('.tlhead h2').textContent,
@@ -842,9 +847,15 @@ check('39 mission timeline: a row per open mission then done ones, thickness, wh
   must(!/idle/.test(info.blockedClass.join()) && !/blocked/.test(info.idleClass.join()), `classes: ${info.blockedClass} / ${info.idleClass}`);
   must(/blocked/.test(info.blockedText[0]), 'blocked text: ' + info.blockedText.join());
   must(info.plan === 1, 'M-010 planned starts: ' + info.plan);
+  must(info.history.join() === 'g.blocked:M-017=2,g.idle:M-017=2,g.unknown:M-018=1', 'invented history (two blocked ranges and idle gaps on M-017, an unknown stretch on M-018): ' + info.history.join());
   must(info.warn.some((w) => /^M-014 · Everyone on it is away 1–3 Dec/.test(w)), 'warnings: ' + info.warn.join('|'));
   must(info.warnFirst, 'the warnings are not above the rows');
   must(await todayInView(), 'today is not in view when the timeline opens');
+  await click('[data-zoom="year"]');
+  await waitFor(`document.querySelector('[data-zoom="year"]').getAttribute('aria-pressed') === 'true'`, 4000, 'the year zoom');
+  await personShot('mission-timeline-year');
+  await click('[data-zoom="quarter"]');
+  await waitFor(`document.querySelector('[data-zoom="quarter"]').getAttribute('aria-pressed') === 'true' && document.getElementById('tl-scroll').scrollLeft > 0`, 4000, 'the 3 month zoom');
   await personShot('mission-timeline');
   await click('#tl-labels g[data-open="M-007"]');
   await waitFor(`!document.getElementById('pageview').hidden && document.title.startsWith('M-007')`, 4000, 'the M-007 page');
@@ -1164,14 +1175,14 @@ check('34 profile: the left date and the notes guard work on the person page', a
 check('35 the Team list shows everyone, opens a person page, and adds a person', async () => {
   await toBoard();
   await click('#teambtn');
-  await waitFor(`!document.getElementById('teampanel').hidden && document.querySelectorAll('#teamlist .teamrow').length === 5`);
+  await waitFor(`!document.getElementById('teampanel').hidden && document.querySelectorAll('#teamlist .teamrow').length === 6`);
   const rows = await ev(`[...document.querySelectorAll('#teamlist .teamrow')].map((r) => r.querySelector('.nm').textContent + ': ' + r.querySelector('.st').textContent)`);
   must(rows[0].startsWith('me: here') && rows.some((r) => r === 'Amir: away, back Sun') && rows[rows.length - 1] === 'reserve: outside people', 'rows: ' + rows.join(' | '));
   await shot('team-list');
   await typeInto('#team-new', 'Dara');
   await click('#team-add');
   await waitDisk(async () => (await disk.list('people')).includes('dara'), 4000, 'the new person folder');
-  await waitFor(`document.querySelectorAll('#teamlist .teamrow').length === 6`);
+  await waitFor(`document.querySelectorAll('#teamlist .teamrow').length === 7`);
   await click('#teamlist a[data-person="Dara"]');
   await waitFor(`!document.getElementById('pageview').hidden && document.getElementById('person-name') && document.getElementById('person-name').textContent === 'Dara'`);
   await waitFor(`document.querySelector('.hist .none, .sheet .none')`);

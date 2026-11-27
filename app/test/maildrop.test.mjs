@@ -83,38 +83,38 @@ test('POST /api/missions/<id>/mails saves the original and a mail file, logs one
 test('POST /api/mails/new starts a mission from a .msg: start, short, title = subject; undo removes the mission', () => withServer(async (s, dir) => {
   const r = await upload(s, '/api/mails/new', 'Laptop order.msg', msgBytes());
   assert.equal(r.status, 200, r.text);
-  assert.equal(r.json.id, 'M-016');
-  assert.deepEqual(r.json.created, ['M-016']);
-  assert.deepEqual(r.json.lines, ['M-016 new: Laptop order for Noa', 'M-016 mail added: Laptop order for Noa']);
-  const mission = await read(dir, 'missions/M-016/mission.md');
+  assert.equal(r.json.id, 'M-022');
+  assert.deepEqual(r.json.created, ['M-022']);
+  assert.deepEqual(r.json.lines, ['M-022 new: Laptop order for Noa', 'M-022 mail added: Laptop order for Noa']);
+  const mission = await read(dir, 'missions/M-022/mission.md');
   assert.match(mission, /^title: Laptop order for Noa$/m);
   assert.match(mission, /^status: start$/m);
   assert.match(mission, /^length: short$/m);
-  assert.ok(await exists(dir, 'missions/M-016/mails/Laptop order.msg'));
-  const md = await read(dir, 'missions/M-016/mails/2026-11-20-laptop-order-for-noa.md');
+  assert.ok(await exists(dir, 'missions/M-022/mails/Laptop order.msg'));
+  const md = await read(dir, 'missions/M-022/mails/2026-11-20-laptop-order-for-noa.md');
   assert.match(md, /^from: Dana Example <dana@example\.org>$/m);
   assert.match(md, /^file: Laptop order\.msg$/m);
   assert.match(md, /Please order the laptop\.\n$/);
-  assert.equal(r.json.state.order[r.json.state.order.length - 1], 'M-016');
+  assert.equal(r.json.state.order[r.json.state.order.length - 1], 'M-022');
   const log = await logEntries(dir);
   assert.equal(log.length, 1);
-  assert.deepEqual(Object.keys(log[0].originals), ['missions/M-016/mails/Laptop order.msg']);
+  assert.deepEqual(Object.keys(log[0].originals), ['missions/M-022/mails/Laptop order.msg']);
 
   // A second file goes to the new mission; the same name gets a suffix.
-  const r2 = await upload(s, '/api/missions/M-016/mails', 'Laptop order.msg', msgBytes());
+  const r2 = await upload(s, '/api/missions/M-022/mails', 'Laptop order.msg', msgBytes());
   assert.equal(r2.json.file, 'Laptop order-2.msg');
   assert.equal(r2.json.mail, '2026-11-20-laptop-order-for-noa-2.md');
   assert.equal((await logEntries(dir)).length, 2);
 
   assert.equal((await req(s, '/api/undo')).status, 200);
-  assert.equal(await exists(dir, 'missions/M-016/mails/Laptop order-2.msg'), false);
-  assert.ok(await exists(dir, 'missions/M-016/mails/Laptop order.msg'));
+  assert.equal(await exists(dir, 'missions/M-022/mails/Laptop order-2.msg'), false);
+  assert.ok(await exists(dir, 'missions/M-022/mails/Laptop order.msg'));
   assert.equal((await req(s, '/api/undo')).status, 200);
-  assert.equal(await exists(dir, 'missions/M-016'), false, 'the mission folder is gone');
-  assert.equal((await readState(dir)).missions.length, 15);
+  assert.equal(await exists(dir, 'missions/M-022'), false, 'the mission folder is gone');
+  assert.equal((await readState(dir)).missions.length, 21);
   // The undone number is not reused.
   const r3 = await upload(s, '/api/mails/new', 'again.eml', await fs.readFile(path.join(FIX, 'plain-ascii.eml')));
-  assert.equal(r3.json.id, 'M-017');
+  assert.equal(r3.json.id, 'M-023');
 }));
 
 test('refusals: wrong extension, damaged file, 26 MB, traversal names, unknown mission, foreign Origin, wrong type', () => withServer(async (s, dir) => {
@@ -212,19 +212,19 @@ test('attach changes inside a group: original and mail saved with the other chan
   const eml = await fs.readFile(path.join(FIX, 'plain-ascii.eml'));
   const r = await applyChanges(dir, [
     { type: 'new', title: 'Fix the printer' },
-    { type: 'attach', id: 'M-016', name: 'plain-ascii.eml', bytes: eml },
-    { type: 'attach', id: 'M-016', name: 'plain-ascii.eml', bytes: eml },
-    { type: 'set', id: 'M-016', field: 'status', value: 'blocked' },
+    { type: 'attach', id: 'M-022', name: 'plain-ascii.eml', bytes: eml },
+    { type: 'attach', id: 'M-022', name: 'plain-ascii.eml', bytes: eml },
+    { type: 'set', id: 'M-022', field: 'status', value: 'blocked' },
   ], opts);
   assert.equal(r.ok, true, r.error);
-  assert.deepEqual(r.lines.slice(1, 3), ['M-016 mail added: Printer queue on floor 3', 'M-016 mail added: Printer queue on floor 3']);
-  const m = r.state.missions.find((x) => x.id === 'M-016');
+  assert.deepEqual(r.lines.slice(1, 3), ['M-022 mail added: Printer queue on floor 3', 'M-022 mail added: Printer queue on floor 3']);
+  const m = r.state.missions.find((x) => x.id === 'M-022');
   assert.deepEqual(m.mails.map((x) => x.file).sort(), ['plain-ascii-2.eml', 'plain-ascii.eml']);
-  assert.ok(await exists(dir, 'missions/M-016/mails/plain-ascii-2.eml'));
+  assert.ok(await exists(dir, 'missions/M-022/mails/plain-ascii-2.eml'));
   const log = await logEntries(dir);
-  assert.deepEqual(Object.keys(log.at(-1).originals).sort(), ['missions/M-016/mails/plain-ascii-2.eml', 'missions/M-016/mails/plain-ascii.eml']);
+  assert.deepEqual(Object.keys(log.at(-1).originals).sort(), ['missions/M-022/mails/plain-ascii-2.eml', 'missions/M-022/mails/plain-ascii.eml']);
   assert.equal((await undoLast(dir, opts)).ok, true);
-  assert.equal(await exists(dir, 'missions/M-016'), false);
+  assert.equal(await exists(dir, 'missions/M-022'), false);
   assert.equal((await checkData(dir)).ok, true);
 });
 

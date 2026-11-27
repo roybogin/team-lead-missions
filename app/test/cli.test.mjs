@@ -37,7 +37,7 @@ test('list shows the open missions in order and filters', async () => {
   assert.ok(lg.length < 14);
 
   const all = lines(run(['--data', d, 'list', '--all']).out);
-  assert.equal(all.length, 15);
+  assert.equal(all.length, 21);
   assert.match(all[14], /^\s*M-015\s+done/);
   assert.equal(run(['--data', d, 'list', '--status', 'flying']).code, 1);
 });
@@ -102,9 +102,9 @@ test('apply new prints the new id', async () => {
   const d = await freshCopy();
   const r = run(['--data', d, 'apply', 'new: Clean the wiki']);
   assert.equal(r.code, 0);
-  assert.match(r.out, /M-016/);
-  assert.match(await read(d, 'missions/M-016/mission.md'), /title: Clean the wiki/);
-  assert.match(run(['--data', d, 'list']).out, /M-016\s.*Clean the wiki$/m);
+  assert.match(r.out, /M-022/);
+  assert.match(await read(d, 'missions/M-022/mission.md'), /title: Clean the wiki/);
+  assert.match(run(['--data', d, 'list']).out, /M-022\s.*Clean the wiki$/m);
 });
 
 test('undo reverts the last apply; log shows newest first', async () => {

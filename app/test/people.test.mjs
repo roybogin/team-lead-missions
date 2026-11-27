@@ -44,7 +44,7 @@ async function roundTrip(dir, changes) {
 
 test('sample people: every name, reserve, and a mission with reserve/<name>', async () => {
   const s = await readState(SAMPLE);
-  assert.deepEqual(s.people.map((p) => p.name), ['Amir', 'me', 'Noa', 'reserve', 'Yael']);
+  assert.deepEqual(s.people.map((p) => p.name), ['Amir', 'Gil', 'me', 'Noa', 'reserve', 'Yael']);
   assert.equal(person(s, 'Dana'), undefined, 'Dana stays a partner in Legal');
   const amir = person(s, 'Amir');
   assert.equal(amir.folder, 'amir');
@@ -242,7 +242,7 @@ test('the mission person add refuses names with no person file and people who ha
   const g = await roundTrip(dir, [{ type: 'person-new', name: 'Rina' }, { type: 'person', id: 'M-013', add: 'rina' }]);
   assert.deepEqual(g.lines, ['person+: Rina', 'M-013 who+: Rina']);
   const n = await roundTrip(dir, { type: 'new', title: 'With people', people: ['me', 'Amir'] });
-  assert.deepEqual(n.lines, ['M-016 new: With people']);
+  assert.deepEqual(n.lines, ['M-022 new: With people']);
 });
 
 test('reserve/<name>: the reserve person is created in the same group the first time, and undo removes it', async () => {
