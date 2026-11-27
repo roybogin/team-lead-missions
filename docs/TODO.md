@@ -17,12 +17,8 @@ Done when: on the sample with a stand-in GLM, Summarise saves and shows a summar
 The sample's work all sits in October to December, so the timelines show a sparse right edge and the year zoom looks empty; idle gaps, parallel sub-lanes, a person who left and a stretch with an unknown name are hardly exercised. Add invented older periods, a leaver and a second blocked range, then update the tests and screenshots that count them.
 Done when: both timelines on the sample look like mockups A and B in a year zoom, a leaver row is dimmed, and all tests and browser checks pass.
 
-## Board misses in-place file edits
-The server's folder watcher misses in-place writes to a file it has already seen replaced by rename, so the board does not refresh when someone edits a mission file in an editor that writes in place.
-Done when: a test edits a file in place after an atomic write and the board refreshes.
-
-## Browser check 28 flakes under parallel load
-One in nine runs of three `ui-check.mjs` at once failed check 28 (Back to board: with a conflict it stays and shows the choice; the notes guard), cascading to 29, 30, 38, 39 (numbers before the merge renumbering; the login checks are now 45 and 46).
+## Browser checks flake under parallel load (checks 32-44, once 28)
+Originally one in nine runs of three `ui-check.mjs` at once failed check 28 (Back to board: with a conflict it stays and shows the choice; the notes guard), cascading to 29, 30, 38, 39 (numbers before the merge renumbering; the login checks are now 45 and 46). The watcher fix (see the archive) removed one real cause of missed refreshes, and check 28 itself did not fail in about 150 runs after it, but 10 parallel runs of three still fail about 1 in 10 on other checks (32, 34, 41, 43, 44), also on the old code. Found so far: in check 41 the click on `#undo` right after a bar drag reached `#boardview` instead (event log: pointerdown on boardview at the button's coordinates, the button's click handler never ran), so the page moves between the test measuring the button and pressing it. Not fixed: waiting for the layout to stand still in `click()` made check 41 fail more often, and a retry in `undoTo` did too, for reasons not yet understood. Next: log what moves (a scrollbar appearing, the message line, a re-render) at that moment before touching the checks.
 Done when: root cause found and 10 parallel runs of three pass.
 
 ## Decide what the timelines still lack
