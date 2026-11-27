@@ -11,7 +11,9 @@ const dayDiff = (a, b) => Math.round((Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 
 
 // How far a drag of `mode` ('move', 'start' or 'end') by `d` days may go: the bar keeps at least one day.
 export function clampDays(meta, mode, d) {
-  const len = dayDiff(meta.from, meta.end);
+  // An open bar (no end date) has nothing for its start to cross, and a bar without a shown end cannot be measured.
+  if (!meta.end || (!meta.to && mode === 'start')) return d;
+  const len = Math.max(0, dayDiff(meta.from, meta.end));
   if (mode === 'start') return Math.min(d, len);
   if (mode === 'end') return Math.max(d, -len);
   return d;
@@ -58,7 +60,7 @@ function restore(c, shift, mode) {
 }
 
 // busy(): true while the page must not be touched; send(changes) returns a promise; begin()/end() bracket a held bar.
-export function attachDrag({ send, begin, end }) {
+export function attachDrag({ send, begin, end, verify, stale }) {
   let cur = null;
   let swallow = false;
 
@@ -131,7 +133,13 @@ export function attachDrag({ send, begin, end }) {
     setTimeout(() => { swallow = false; }, 0);
     const change = dragChange(c.meta, c.mode, c.d || 0, c.target);
     if (!change) { end(); return; }
-    Promise.resolve(send([change])).catch(() => {}).then(end);
+    // The bar was drawn from the data as it was; if the entry has changed since (say an agent removed a period
+    // in front of it), its number now points at another entry, so nothing is sent.
+    Promise.resolve(verify(c.meta)).catch(() => true).then((fresh) => {
+      if (fresh) return send([change]);
+      c.g.removeAttribute('transform');
+      return stale();
+    }).catch(() => {}).then(end);
   }
   function onCancel() {
     const c = cur;

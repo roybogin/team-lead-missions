@@ -48,11 +48,11 @@ test('sample people: every name, reserve, and a mission with reserve/<name>', as
   assert.equal(person(s, 'Dana'), undefined, 'Dana stays a partner in Legal');
   const amir = person(s, 'Amir');
   assert.equal(amir.folder, 'amir');
-  assert.deepEqual(amir.away[1], { from: '2026-12-20', to: '2027-01-03', reason: 'vacation' });
-  assert.deepEqual(amir.next, [{ id: 'M-013', from: '2027-01-04' }]);
-  assert.deepEqual(amir.goals, [{ text: 'Run the schema review on his own', by: '2027-03-31' }]);
-  assert.deepEqual(amir.events, [{ from: '2026-12-14', to: '2026-12-16', text: 'Kubernetes course' }]);
-  assert.deepEqual(person(s, 'me').next, [{ id: 'M-010', from: '' }]);
+  assert.deepEqual(amir.away[1], { from: '2026-12-20', to: '2027-01-03', reason: 'vacation', idx: 1 });
+  assert.deepEqual(amir.next, [{ id: 'M-013', from: '2027-01-04', idx: 0 }]);
+  assert.deepEqual(amir.goals, [{ text: 'Run the schema review on his own', by: '2027-03-31', idx: 0 }]);
+  assert.deepEqual(amir.events, [{ from: '2026-12-14', to: '2026-12-16', text: 'Kubernetes course', idx: 0 }]);
+  assert.deepEqual(person(s, 'me').next, [{ id: 'M-010', from: '', idx: 0 }]);
   assert.equal(person(s, 'reserve').away.length, 0);
   assert.deepEqual(s.missions.find((m) => m.id === 'M-005').people, ['Yael', 'reserve/Yossi']);
   const names = new Set(s.missions.flatMap((m) => m.people).filter((n) => !n.startsWith('reserve/')));
@@ -121,6 +121,18 @@ test('person-set left: set, expect, clear, and undo', async () => {
   assert.deepEqual(same.lines, []);
 });
 
+test('entries carry the number of their raw line, so an unreadable line in front never shifts a change', async () => {
+  const dir = await freshCopy();
+  await write(dir, 'people/noa/person.md', ['---', 'name: Noa', 'away: soon', 'away: 2026-12-01..2026-12-03 | reserve duty', 'away: 2026-12-10..2026-12-11 | vacation', 'next: M-010 | 2026-12-06', '---', ''].join('\n'));
+  const s = await readState(dir);
+  assert.deepEqual(person(s, 'Noa').away.map((a) => [a.idx, a.from]), [[1, '2026-12-01'], [2, '2026-12-10']]);
+  assert.equal(person(s, 'Noa').next[0].idx, 0);
+  // the number the board reads off the state is the number `person-entry` counts by
+  await ok(dir, { type: 'person-entry', name: 'Noa', kind: 'away', set: { index: 2, from: '2026-12-12', to: '2026-12-13' } });
+  const text = await read(dir, 'people/noa/person.md');
+  assert.ok(text.includes('away: soon\naway: 2026-12-01..2026-12-03 | reserve duty\naway: 2026-12-12..2026-12-13 | vacation\n'), text);
+});
+
 test('person-entry away: add (range, single day, open), set, remove, and undo of each', async () => {
   const dir = await freshCopy();
   let r = await roundTrip(dir, { type: 'person-entry', name: 'Noa', kind: 'away', add: { from: '2026-12-20', to: '2026-12-24', reason: 'vacation' } });
@@ -130,7 +142,7 @@ test('person-entry away: add (range, single day, open), set, remove, and undo of
   assert.ok((await read(dir, 'people/noa/person.md')).includes('away: 2026-12-01..2026-12-03 | reserve duty\n'));
   r = await ok(dir, { type: 'person-entry', name: 'Noa', kind: 'away', add: { from: '2026-12-10' } });
   assert.deepEqual(r.lines, ['Noa away+: 2026-12-10..']);
-  assert.deepEqual(person(r.state, 'Noa').away[1], { from: '2026-12-10', to: '', reason: '' });
+  assert.deepEqual(person(r.state, 'Noa').away[1], { from: '2026-12-10', to: '', reason: '', idx: 1 });
   await undoLast(dir, opts);
 
   r = await roundTrip(dir, { type: 'person-entry', name: 'Noa', kind: 'away', set: { index: 0, to: '2026-12-05' } });
@@ -182,7 +194,7 @@ test('person-entry goal and event: add, set, remove, and undo', async () => {
 
   r = await roundTrip(dir, { type: 'person-entry', name: 'Amir', kind: 'event', add: { from: '2027-06-30', text: 'contract ends' } });
   assert.deepEqual(r.lines, ['Amir event+: 2027-06-30 (contract ends)']);
-  assert.deepEqual(person(r.state, 'Amir').events[1], { from: '2027-06-30', to: '2027-06-30', text: 'contract ends' });
+  assert.deepEqual(person(r.state, 'Amir').events[1], { from: '2027-06-30', to: '2027-06-30', text: 'contract ends', idx: 1 });
   r = await roundTrip(dir, { type: 'person-entry', name: 'Amir', kind: 'event', set: { index: 0, to: '2026-12-17' } });
   assert.deepEqual(r.lines, ['Amir event: 2026-12-14..2026-12-16 (Kubernetes course) → 2026-12-14..2026-12-17 (Kubernetes course)']);
   r = await roundTrip(dir, { type: 'person-entry', name: 'Amir', kind: 'event', remove: 0 });

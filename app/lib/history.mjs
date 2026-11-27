@@ -164,11 +164,11 @@ const planText = (name, from) => `Planned for ${name}` + (from ? ` (from ${short
 // The `next:` plans of one person, for missions that are still open.
 export function plansOf(state, p, today) {
   const out = [];
-  for (const [idx, n] of (p.next || []).entries()) {
+  for (const n of p.next || []) {
     const m = state.missions.find((x) => x.id === n.id);
     if (!m || m.status === 'done') continue;
     out.push({
-      person: p.name, id: m.id, title: m.title, from: n.from, idx,
+      person: p.name, id: m.id, title: m.title, from: n.from, idx: n.idx,
       overdue: !!n.from && n.from < today,
       bar: planBar(m, n.from),
       text: planText(p.name, n.from),

@@ -35,7 +35,7 @@ export function teamLanes(S, t) {
     }
     const chips = [];
     if (!h.reserve) {
-      h.away.forEach((a, i) => items.push({ kind: 'away', flat: true, from: a.from, to: a.to, title: h.name + ': ' + (a.reason || 'away') + ' ' + span(a.from, a.to), drag: { c: 'away', name: h.name, i, from: a.from, to: a.to, end: a.to, edges: a.to ? 'se' : 's' } }));
+      h.away.forEach((a) => items.push({ kind: 'away', flat: true, from: a.from, to: a.to, title: h.name + ': ' + (a.reason || 'away') + ' ' + span(a.from, a.to), drag: { c: 'away', name: h.name, i: a.idx, from: a.from, to: a.to, end: a.to || t, edges: a.to ? 'se' : 's' } }));
       if (h.left) items.push({ kind: 'away', flat: true, from: addDays(h.left, 1), to: '', title: h.name + ' left on ' + shortDate(h.left) });
       for (const ev of h.events) items.push({ kind: 'event', from: ev.from, to: ev.to || ev.from, after: ev.text, title: h.name + ': ' + ev.text + ' ' + span(ev.from, ev.to === ev.from ? '' : ev.to).replace(/ on$/, '') });
       for (const pl of h.plans) {
