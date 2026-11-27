@@ -30,5 +30,6 @@ What I look at when choosing a mission: length, status (can start, being worked 
 
 ## Working here
 
+- On the work machine, read [docs/HANDOFF.md](docs/HANDOFF.md) first.
 - Run all tests: `node --test app/test/`
 - Run the board on the sample: `node app/server.mjs --data sample-data` (copy the sample first if you will change it).
