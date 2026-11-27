@@ -8,12 +8,12 @@ import { freshCopy, read, write, exists, file, tree, logEntries, TODAY, SAMPLE, 
 
 const opts = { by: 'test', today: TODAY };
 
-test('readState on sample-data: 15 missions, 14 in order', async () => {
+test('readState on sample-data: 21 missions, 14 in order', async () => {
   const s = await readState(SAMPLE);
-  assert.equal(s.missions.length, 15);
+  assert.equal(s.missions.length, 21);
   assert.equal(s.order.length, 14);
   assert.deepEqual(s.order, SAMPLE_ORDER);
-  assert.deepEqual(s.missions.map((m) => m.id), Array.from({ length: 15 }, (_, i) => 'M-' + String(i + 1).padStart(3, '0')));
+  assert.deepEqual(s.missions.map((m) => m.id), Array.from({ length: 21 }, (_, i) => 'M-' + String(i + 1).padStart(3, '0')));
   const m3 = s.missions.find((m) => m.id === 'M-003');
   assert.deepEqual(Object.keys(m3).sort(), ['created', 'due', 'id', 'length', 'links', 'mails', 'notes', 'partners', 'people', 'periods', 'blocked', 'status', 'title', 'waiting'].sort());
   assert.equal(m3.status, 'blocked');
@@ -230,7 +230,7 @@ test('undo of new and of mail add removes the created files', async () => {
   const dir = await freshCopy();
   const orderBefore = await read(dir, 'order.txt');
   const n = await applyChanges(dir, { type: 'new', title: 'Clean the wiki' }, opts);
-  assert.ok(await exists(dir, 'missions/M-016/mission.md'));
+  assert.ok(await exists(dir, 'missions/M-022/mission.md'));
   const m = await applyChanges(dir, { type: 'mail', id: 'M-003', add: { subject: 'Follow-up', from: 'Dana', date: '2026-11-24', body: 'Hi' } }, opts);
   assert.equal(m.ok, true, m.error);
   const mailRel = 'missions/M-003/mails/2026-11-24-follow-up.md';
@@ -239,10 +239,10 @@ test('undo of new and of mail add removes the created files', async () => {
   assert.equal(await exists(dir, mailRel), false);
   assert.equal((await readState(dir)).missions.find((x) => x.id === 'M-003').mails.length, 3);
   assert.equal((await undoLast(dir, opts)).ok, true);
-  assert.equal(await exists(dir, 'missions/M-016'), false, 'the folder goes too');
+  assert.equal(await exists(dir, 'missions/M-022'), false, 'the folder goes too');
   assert.equal(await read(dir, 'order.txt'), orderBefore);
-  assert.equal((await readState(dir)).missions.length, 15);
-  assert.deepEqual(n.created, ['M-016']);
+  assert.equal((await readState(dir)).missions.length, 21);
+  assert.deepEqual(n.created, ['M-022']);
 });
 
 test('undo of mail remove brings the file back', async () => {
@@ -283,7 +283,7 @@ test('checkData reports a damaged folder without throwing', async () => {
   has(/changes\.jsonl line 2: is not valid JSON/);
   // The rest of the folder still reads.
   const s = await readState(dir);
-  assert.equal(s.missions.length, 14);
+  assert.equal(s.missions.length, 20);
   assert.equal(s.missions.find((m) => m.id === 'M-005').status, 'start');
   const gone = await checkData(path.join(dir, 'nope'));
   assert.equal(gone.ok, false);
@@ -301,7 +301,7 @@ test('two changes at the same time are both kept', async () => {
   for (const r of results) assert.equal(r.ok, true, r.error);
   const s = await readState(dir);
   assert.deepEqual(s.order.slice(0, 2).sort(), ['M-010', 'M-013']);
-  assert.deepEqual(s.order.slice(-2).sort(), ['M-016', 'M-017']);
+  assert.deepEqual(s.order.slice(-2).sort(), ['M-022', 'M-023']);
   assert.equal((await logEntries(dir)).length, 4);
 });
 

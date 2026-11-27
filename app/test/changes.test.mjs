@@ -227,20 +227,20 @@ test('mail: add creates a file, remove deletes it', async () => {
 test('new: creates a mission last in importance, status start unless given', async () => {
   const dir = await freshCopy();
   const r = await ok(dir, { type: 'new', title: 'Clean the wiki' });
-  assert.deepEqual(r.lines, ['M-016 new: Clean the wiki']);
-  assert.deepEqual(r.created, ['M-016']);
-  assert.equal(r.state.order.at(-1), 'M-016');
-  assert.equal((await order(dir)).at(-1), 'M-016');
-  const m = mission(r.state, 'M-016');
+  assert.deepEqual(r.lines, ['M-022 new: Clean the wiki']);
+  assert.deepEqual(r.created, ['M-022']);
+  assert.equal(r.state.order.at(-1), 'M-022');
+  assert.equal((await order(dir)).at(-1), 'M-022');
+  const m = mission(r.state, 'M-022');
   assert.equal(m.status, 'start');
   assert.equal(m.length, 'short');
   assert.equal(m.created, TODAY);
   const w = await ok(dir, { type: 'new', title: 'Rewrite the importer', length: 'long', status: 'working', people: ['Noa'], due: '2027-01-10' });
-  const m2 = mission(w.state, 'M-017');
+  const m2 = mission(w.state, 'M-023');
   assert.equal(m2.length, 'long');
   assert.deepEqual(m2.periods, [{ from: TODAY, to: '', people: ['Noa'] }]);
   assert.deepEqual(m2.people, ['Noa']);
-  assert.deepEqual(w.lines, ['M-017 new: Rewrite the importer', `M-017 work started ${TODAY}`]);
+  assert.deepEqual(w.lines, ['M-023 new: Rewrite the importer', `M-023 work started ${TODAY}`]);
   await refused(dir, { type: 'new', title: '' }, /needs a title/);
 });
 
@@ -249,12 +249,12 @@ test('new: next number after the highest even when it is done, and never reused'
   const before = await readState(dir);
   assert.equal(mission(before, 'M-015').status, 'done');
   const two = await ok(dir, [{ type: 'new', title: 'One' }, { type: 'new', title: 'Two' }]);
-  assert.deepEqual(two.created, ['M-016', 'M-017']);
+  assert.deepEqual(two.created, ['M-022', 'M-023']);
   const { undoLast } = await import('../lib/store.mjs');
   assert.equal((await undoLast(dir, opts)).ok, true);
-  assert.equal(await exists(dir, 'missions/M-016'), false);
+  assert.equal(await exists(dir, 'missions/M-022'), false);
   const again = await ok(dir, { type: 'new', title: 'Three' });
-  assert.deepEqual(again.created, ['M-018']);
+  assert.deepEqual(again.created, ['M-024']);
 });
 
 test('status rules: working opens and closes periods on the injected date', async () => {

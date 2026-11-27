@@ -65,12 +65,12 @@ function openEvents(s) {
   });
 }
 
-test('state: 15 missions, 14 in order, a log array', () => withServer(async (s) => {
+test('state: 21 missions, 14 in order, a log array', () => withServer(async (s) => {
   const r = await req(s, '/api/state');
   assert.equal(r.status, 200);
   assert.match(r.headers['cache-control'], /no-store/);
   const b = json(r);
-  assert.equal(b.missions.length, 15);
+  assert.equal(b.missions.length, 21);
   assert.equal(b.order.length, 14);
   assert.ok(Array.isArray(b.log));
 }));
