@@ -12,7 +12,8 @@ import { parseMailFile, safeFileName, uniqueFileName } from './mailfile.mjs';
 const LOG = 'changes.jsonl';
 const ORDER = 'order.txt';
 const MISSIONS = 'missions';
-const REL_OK = /^(order\.txt|missions\/M-\d{3,}\/mission\.md|missions\/M-\d{3,}\/mails\/[^/\\]+\.md)$/;
+const PEOPLE = 'people';
+const REL_OK = /^(order\.txt|missions\/M-\d{3,}\/mission\.md|missions\/M-\d{3,}\/mails\/[^/\\]+\.md|people\/[^/\\.][^/\\]*\/person\.md)$/;
 // An original mail file (a dropped .msg or .eml) that a change group created.
 const ORIGINAL_OK = /^missions\/M-\d{3,}\/mails\/[^./\\][^/\\]*\.(msg|eml)$/i;
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -86,6 +87,13 @@ async function loadSnapshot(dataDir) {
       if (me.isFile() && /\.md$/i.test(me.name) && !me.name.startsWith('.')) await take(C.mailsPrefix(ent.name) + me.name);
     }
   }
+  const peopleFolders = [];
+  for (const ent of await readDir(path.join(dataDir, PEOPLE))) {
+    if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+    if ((await readRaw(toAbs(dataDir, C.personRel(ent.name)))) == null) continue;
+    peopleFolders.push(ent.name);
+    await take(C.personRel(ent.name));
+  }
   const logText = await readText(path.join(dataDir, LOG));
   const log = parseLog(logText);
   let maxNumber = 0;
@@ -96,7 +104,7 @@ async function loadSnapshot(dataDir) {
       if (m) maxNumber = Math.max(maxNumber, parseInt(m[1], 10));
     }
   }
-  return { files, folders, maxNumber, badEncoding, log, logText };
+  return { files, folders, peopleFolders, maxNumber, badEncoding, log, logText };
 }
 
 export async function readState(dataDir) {
@@ -144,6 +152,11 @@ async function removeFile(dataDir, rel) {
     for (const dir of [path.join(dataDir, MISSIONS, m[1], 'mails'), path.join(dataDir, MISSIONS, m[1])]) {
       await fs.rmdir(dir).catch(() => {});
     }
+  }
+  const p = /^people\/([^/]+)\/person\.md$/.exec(rel);
+  if (p) {
+    await fs.rmdir(path.join(dataDir, PEOPLE, p[1])).catch(() => {});
+    await fs.rmdir(path.join(dataDir, PEOPLE)).catch(() => {});
   }
 }
 
@@ -333,7 +346,7 @@ export async function attachMail(dataDir, { id = null, name, bytes }, opts = {})
   });
 }
 
-const fileLabel = (rel) => { const m = /^missions\/(M-\d{3,})\//.exec(rel); return m ? m[1] : rel; };
+const fileLabel = (rel) => { const m = /^missions\/(M-\d{3,})\//.exec(rel) || /^(people\/[^/]+)\//.exec(rel); return m ? m[1] : rel; };
 
 // Undo the newest change that is not an undo and has not been undone.
 // Returns { ok: true, lines, state, time } or { ok: false, error }.
@@ -372,16 +385,21 @@ export async function undoLast(dataDir, opts = {}) {
 
 // ---- checking ----
 
-// Report problems without throwing. Returns { ok, problems: [sentences] }.
-export async function checkData(dataDir) {
-  const problems = [];
+// Report problems and warnings without throwing. Returns { ok, problems: [sentences], warnings: [sentences] }.
+// Problems are states no change writes. Warnings are states normal use produces and the lead may want
+// to act on. `ok` depends on problems only. opts: { today }.
+export async function checkData(dataDir, opts = {}) {
+  const problems = [], warnings = [];
   const say = (where, what) => problems.push(`${where}: ${what}`);
+  const warn = (where, what) => warnings.push(`${where}: ${what}`);
   try {
     let st = null;
     try { st = await fs.stat(dataDir); } catch { /* below */ }
-    if (!st || !st.isDirectory()) return { ok: false, problems: [`There is no data folder at ${dataDir}.`] };
+    if (!st || !st.isDirectory()) return { ok: false, problems: [`There is no data folder at ${dataDir}.`], warnings: [] };
 
+    const today = todayFrom(opts);
     const statusOf = new Map();
+    const onMissions = []; // { id, status, people[] }
     for (const ent of await readDir(path.join(dataDir, MISSIONS))) {
       if (ent.name.startsWith('.')) continue;
       const where = `missions/${ent.name}`;
@@ -395,6 +413,7 @@ export async function checkData(dataDir) {
       const doc = F.parseDoc(text);
       for (const p of F.missionProblems(doc)) say(rel, p);
       statusOf.set(ent.name, F.missionStatus(doc));
+      onMissions.push({ id: ent.name, rel, status: F.missionStatus(doc), people: F.parsePeople(F.getValue(doc, 'people')), periods: F.parsePeriods(F.getValue(doc, 'periods')).periods });
       for (const me of await readDir(path.join(dataDir, MISSIONS, ent.name, 'mails'))) {
         if (!me.isFile() || !/\.md$/i.test(me.name) || me.name.startsWith('.')) continue;
         const mrel = C.mailsPrefix(ent.name) + me.name;
@@ -404,6 +423,58 @@ export async function checkData(dataDir) {
         if (!mail.subject) say(mrel, 'has no subject.');
         if (mail.date && !F.isDate(mail.date)) say(mrel, `date "${mail.date}" is not a real date (YYYY-MM-DD).`);
         if (mail.file && (await readRaw(path.join(dataDir, MISSIONS, ent.name, 'mails', mail.file))) == null) say(mrel, `names the original file "${mail.file}", which is not there.`);
+      }
+    }
+
+    // People: one folder each with a person.md.
+    const team = []; // { name, folder, person }
+    const names = new Map();
+    for (const ent of await readDir(path.join(dataDir, PEOPLE))) {
+      if (ent.name.startsWith('.')) continue;
+      const where = `people/${ent.name}`;
+      if (!ent.isDirectory()) { say(where, 'is a file; only person folders belong in people/.'); continue; }
+      const rel = C.personRel(ent.name);
+      const buf = await readRaw(toAbs(dataDir, rel));
+      if (buf == null) { say(where, 'person.md is missing; the person is ignored.'); continue; }
+      const text = buf.toString('utf8');
+      if (!Buffer.from(text, 'utf8').equals(buf)) say(rel, 'is not saved as UTF-8.');
+      const doc = F.parsePersonDoc(text);
+      for (const p of F.personProblems(doc)) say(rel, p);
+      const person = F.personFromDoc(ent.name, doc);
+      if (!person.name) continue;
+      const key = person.name.toLowerCase();
+      if (names.has(key)) say(rel, `the name ${person.name} is already used by ${names.get(key)}; names must be different, ignoring case.`);
+      else names.set(key, rel);
+      team.push({ ...person, rel });
+    }
+    for (const p of team) {
+      const sorted = p.away.slice().sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+      const end = (a) => a.to || '9999-12-31';
+      for (let i = 1; i < sorted.length; i++) {
+        const prev = sorted.slice(0, i).reduce((x, y) => (end(y) > end(x) ? y : x));
+        if (sorted[i].from <= end(prev)) warn(p.rel, `the absences ${F.formatAway(prev)} and ${F.formatAway(sorted[i])} overlap.`);
+      }
+      for (const a of p.away) {
+        if (!a.to && a.from < today && F.workdaysBetween(a.from, today) > 5) warn(p.rel, `${p.name} has been away since ${a.from} with no return date; set the end or remove the absence.`);
+      }
+    }
+    for (const m of onMissions) {
+      for (const n of m.people) {
+        const r = F.reserveName(n);
+        if (r) { if (!r.name) warn(m.rel, `"${n}" needs the real name after it, written like reserve/Yossi.`); continue; }
+        const p = team.find((x) => x.name.toLowerCase() === n.toLowerCase());
+        if (!p) { warn(m.rel, `${n} has no person file; add them with "person new: ${n}".`); continue; }
+        if (p.left && m.status !== 'done') warn(m.rel, `${p.name} ${p.left < today ? 'left on' : 'leaves on'} ${F.shortDate(p.left)} and is still on ${m.id}.`);
+      }
+      const named = new Set(m.people.map((n) => n.toLowerCase()));
+      for (const pe of m.periods) {
+        for (const n of pe.people || []) {
+          const key = n.toLowerCase();
+          if (named.has(key)) continue;
+          named.add(key);
+          if (F.reserveName(n)) continue;
+          if (!team.some((x) => x.name.toLowerCase() === key)) warn(m.rel, `${n} has no person file; add them with "person new: ${n}".`);
+        }
       }
     }
 
@@ -436,5 +507,5 @@ export async function checkData(dataDir) {
   } catch (e) {
     problems.push(`The check stopped early: ${e.message}`);
   }
-  return { ok: problems.length === 0, problems };
+  return { ok: problems.length === 0, problems, warnings };
 }

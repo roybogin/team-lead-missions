@@ -58,21 +58,34 @@ if not exist "%DATA%\order.txt" (
 if defined FIRST echo This is the first run, so an empty data folder was created.
 echo Data folder: "%DATA%"
 
-rem Step 6. Copy the data folder to the backups folder beside it, once per day.
+rem Step 6. The board is locked with a password. If there is none yet (the first run), ask for one now; nothing shows while you type it.
+rem Without a password file the board refuses to start. To change the password later, run the same command by hand (see README.md).
+if not exist "%DATA%\password.txt" (
+  echo.
+  echo The board asks for a password when you open it. Choose one now.
+  node app\missions.mjs --data "%DATA%" password
+  if errorlevel 1 goto :fail
+)
+if not exist "%DATA%\password.txt" (
+  echo No password was saved, so the board cannot start. Double-click this file again to choose one.
+  goto :fail
+)
+
+rem Step 7. Copy the data folder to the backups folder beside it, once per day.
 rem A failed backup is reported but does not stop the board.
 node app\missions.mjs --data "%DATA%" backup
 if errorlevel 1 echo Warning: today's backup could not be made. The board will still start.
 
-rem Step 7. In the background, wait about 2 seconds and then open the board in the default browser.
+rem Step 8. In the background, wait about 2 seconds and then open the board in the default browser.
 start "" /b node -e "setTimeout(()=>require('child_process').exec('start http://localhost:4173/'),2500)"
 
-rem Step 8. Run the board. This keeps running until you close this window or press Ctrl+C.
+rem Step 9. Run the board. This keeps running until you close this window or press Ctrl+C.
 echo.
 echo The board is running at http://localhost:4173/ - keep this window open while you use it.
 echo.
 node app\server.mjs --data "%DATA%" --port 4173
 
-rem Step 9. We only get here if the server stopped. The messages above say why.
+rem Step 10. We only get here if the server stopped. The messages above say why.
 echo.
 echo The board stopped. If a message above says the port is in use, the board may already be running in another window; then open http://localhost:4173/ in your browser.
 goto :fail

@@ -1,6 +1,11 @@
-'use strict';
 // The mission board. State lives on the server: GET /api/state to read, POST /api/apply and
 // POST /api/undo to change, /api/events to hear about changes made elsewhere.
+// A module: it loads the same history.mjs the command line uses, so the two cannot disagree about people.
+import * as H from '/lib/history.mjs';
+import { reserveName, shortDate, addDays } from '/lib/format.mjs';
+import { drawLanes, drawMissionRows, widthFor, missionColor, esc } from './lanes.js';
+import * as TL from './timelines.js';
+
 (function () {
   const STATUSES = [
     { key: 'start', label: 'Can start' },
@@ -16,13 +21,16 @@
   ];
   const PREFIX = 'mission-board-';
 
-  let S = { missions: [], order: [], log: [] };
+  let S = { missions: [], order: [], people: [], today: '', log: [] };
   let M = {};
   let stateJson = '';
   let loaded = false;
   let view = 'status';
+  let zoom = 'quarter';      // timeline zoom: 'quarter' (3 months in view) or 'year'
+  let tlLeft = null;        // the timeline's scroll position; null opens it at today
   let theme = 'auto';
   let pageId = null;
+  let personName = null;    // the person page that is open, as the person file spells the name
   let drag = null;
   let editingNotes = false;
   let notesDraft = '';
@@ -38,7 +46,6 @@
   let fileDragOn = false;
 
   const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const sLabel = (k) => (STATUSES.find((s) => s.key === k) || { label: k }).label;
   const lLabel = (k) => (LENGTHS.find((l) => l.key === k) || { label: k }).label;
   const openIds = () => S.order;
@@ -48,6 +55,7 @@
   };
 
   /* ---- small helpers ---- */
+  const today = () => S.today || localDate();
   function localDate() {
     const d = new Date();
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -116,14 +124,14 @@
     return out + esc(text.slice(last));
   }
   const NOTE = { kind: 'note' };
-  function rich(text) {
+  function rich(text, where) {
     let out = '', list = false;
     String(text || '').split(/\r?\n/).forEach((raw) => {
       const bullet = raw.match(/^\s*[-*]\s+(.*)$/), head = raw.match(/^#{1,3}\s+(.*)$/);
-      if (bullet) { if (!list) { out += '<ul>'; list = true; } out += '<li>' + inline(bullet[1], NOTE) + '</li>'; return; }
+      if (bullet) { if (!list) { out += '<ul>'; list = true; } out += '<li>' + inline(bullet[1], where) + '</li>'; return; }
       if (list) { out += '</ul>'; list = false; }
-      if (head) out += '<h3>' + inline(head[1], NOTE) + '</h3>';
-      else if (raw.trim()) out += '<p>' + inline(raw, NOTE) + '</p>';
+      if (head) out += '<h3>' + inline(head[1], where) + '</h3>';
+      else if (raw.trim()) out += '<p>' + inline(raw, where) + '</p>';
     });
     if (list) out += '</ul>';
     return out || '<p class="empty">No notes yet. Press Edit to write context, decisions, and anything you need to remember.</p>';
@@ -136,9 +144,16 @@
     chain = p.catch(() => {});
     return p;
   }
+  // Every request goes through here: a 401 means the board was locked (for example the server restarted), so go to the login page.
+  function toLogin() { location.replace('/login'); }
+  async function api(url, options) {
+    const res = await fetch(url, options);
+    if (res.status === 401) { toLogin(); throw new Error('locked'); }
+    return res;
+  }
   async function post(url, body) {
     try {
-      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+      const res = await api(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
       try { return await res.json(); } catch (e) { return { ok: false, error: 'The server sent an answer the board cannot read.' }; }
     } catch (e) {
       return { ok: false, error: 'The board cannot reach the server.' };
@@ -162,7 +177,7 @@
       });
     }
     stateJson = json;
-    S = { missions: next.missions || [], order: next.order || [], log: next.log || [] };
+    S = { missions: next.missions || [], order: next.order || [], people: next.people || [], today: next.today || '', log: next.log || [] };
     M = {};
     S.missions.forEach((m) => { M[m.id] = m; });
     return true;
@@ -190,26 +205,27 @@
   }
   function loadState() {
     return enqueue(async () => {
-      const res = await fetch('/api/state', { cache: 'no-store' });
+      const res = await api('/api/state', { cache: 'no-store' });
       const data = await res.json();
       if (!data || !data.missions) throw new Error('bad state');
       const changed = setState(data);
       const firstLoad = !loaded;
       loaded = true;
-      if (pageId && !M[pageId]) { pageId = null; try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ } }
+      if ((pageId && !M[pageId]) || (personName && !H.findPerson(S, personName))) { pageId = null; personName = null; try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ } }
       if (changed || firstLoad) render();
     });
   }
-  const blocked = () => !!drag || fileDragOn || (!!pageId && (editingNotes || touched));
+  const onPage = () => !!(pageId || personName);
+  const blocked = () => !!drag || fileDragOn || (onPage() && (editingNotes || touched));
   const sameNotes = (s) => String(s == null ? '' : s).replace(/\r\n|\r/g, '\n').replace(/\s+$/, '');
   // While the notes editor is open a refresh does not redraw the page; it only checks whether the notes changed on disk.
   function peekNotes() {
-    const id = pageId;
+    const id = pageId, who = personName;
     return enqueue(async () => {
-      const res = await fetch('/api/state', { cache: 'no-store' });
+      const res = await api('/api/state', { cache: 'no-store' });
       const data = await res.json();
-      if (!editingNotes || notesConflict || pageId !== id) return;
-      const m = (data.missions || []).find((x) => x.id === id);
+      if (!editingNotes || notesConflict || pageId !== id || personName !== who) return;
+      const m = id ? (data.missions || []).find((x) => x.id === id) : H.findPerson(data, who);
       if (!m) return;
       notesStale = sameNotes(m.notes) !== sameNotes(notesBase);
       const n = $('notes-notice');
@@ -217,7 +233,7 @@
     }).catch(() => {});
   }
   function requestRefresh() {
-    if (pageId && editingNotes && !drag && !fileDragOn) { pendingRefresh = true; if (!notesConflict) peekNotes(); return; }
+    if (onPage() && editingNotes && !drag && !fileDragOn) { pendingRefresh = true; if (!notesConflict) peekNotes(); return; }
     if (blocked()) { pendingRefresh = true; return; }
     pendingRefresh = false;
     loadState().then(() => showConn(false)).catch(() => showConn(true));
@@ -239,10 +255,11 @@
     const key = focusKey(active);
     const kept = active && /^(INPUT|TEXTAREA)$/.test(active.tagName) ? { v: active.value, s: active.selectionStart, e: active.selectionEnd } : null;
     if (pageId && !M[pageId]) pageId = null;
-    $('boardview').hidden = !!pageId;
-    $('pageview').hidden = !pageId;
-    if (pageId) renderPage(); else renderBoard();
-    document.title = pageId ? pageId + ' ' + M[pageId].title + ' - Mission board' : 'Mission board';
+    if (personName) { const who = H.findPerson(S, personName); personName = who ? who.name : null; }
+    $('boardview').hidden = onPage();
+    $('pageview').hidden = !onPage();
+    if (pageId) renderPage(); else if (personName) renderPerson(); else renderBoard();
+    document.title = pageId ? pageId + ' ' + M[pageId].title + ' - Mission board' : personName ? personName + ' - Mission board' : 'Mission board';
     flash = new Set();
     if (key && !key.startsWith('#cmdtext') && !key.startsWith('#new-')) {
       let el = null;
@@ -257,6 +274,32 @@
     }
   }
 
+  /* ---- people: names that open the person page, and the notes under a mission ---- */
+  const plainName = (n) => { const r = reserveName(n); return r ? (r.name ? r.name + ' (reserve)' : 'reserve') : n; };
+  function nameHtml(n) {
+    const r = reserveName(n);
+    if (r) return '<a class="nm" href="#person=reserve" data-person="reserve" draggable="false">' + esc(plainName(n)) + '</a>';
+    const p = H.findPerson(S, n);
+    return p ? '<a class="nm" href="#person=' + encodeURIComponent(p.name) + '" data-person="' + esc(p.name) + '" draggable="false">' + esc(p.name) + '</a>' : esc(n);
+  }
+  const namesHtml = (names, sep) => names.map(nameHtml).join(sep);
+  // A sentence from history.mjs with the person's name made a link.
+  function sentenceHtml(text, name) {
+    const i = name ? text.indexOf(name) : -1;
+    return i < 0 ? esc(text) : esc(text.slice(0, i)) + nameHtml(name) + esc(text.slice(i + name.length));
+  }
+  // What history.mjs says about a mission today, as [{warn, html}].
+  function noteItems(id) {
+    const n = H.missionNotes(S, id, today());
+    return [
+      ...n.away.map((x) => ({ warn: false, html: sentenceHtml(x.sentence, x.name) })),
+      ...n.everyoneAway.map((x) => ({ warn: true, html: esc(x.text) })),
+      ...n.leavers.map((x) => ({ warn: false, html: sentenceHtml(x.text, x.name) })),
+      ...n.plans.map((x) => ({ warn: false, html: sentenceHtml(x.text, x.person) }))
+    ];
+  }
+  const currentMembers = () => S.people.filter((p) => p.name.toLowerCase() !== 'reserve' && !(p.left && p.left < today()));
+
   function cardHtml(id, showStatus) {
     const m = M[id];
     const idx = openIds().indexOf(id);
@@ -264,14 +307,51 @@
     const bits = [];
     if (showStatus) bits.push('<span class="chip">' + esc(sLabel(m.status)) + '</span>');
     if (view === 'rank') bits.push(esc(lLabel(m.length).toLowerCase()));
-    if (m.people.length) bits.push(esc(m.people.join(' + ')));
+    if (m.people.length) bits.push(namesHtml(m.people, ' + '));
     if (m.status === 'blocked' && m.waiting) bits.push('waiting on ' + esc(m.waiting));
     if (m.due && m.status !== 'done') bits.push(dueHtml(m.due));
     if ((m.status === 'working' || m.status === 'partial') && workText(m)) bits.push(esc(workText(m)));
     return '<div role="button" tabindex="0" class="card' + (flash.has(id) ? ' flash' : '') + '" draggable="true" data-id="' + esc(id) + '" style="--st:var(--st-' + esc(m.status) + ')">' +
       '<span class="rank">' + rank + '</span><span class="title">' + esc(m.title) + '</span>' +
-      (bits.length ? '<span class="meta">' + bits.join(', ') + '</span>' : '') + '</div>';
+      (bits.length ? '<span class="meta">' + bits.join(', ') + '</span>' : '') +
+      noteItems(id).map((x) => '<span class="meta ' + (x.warn ? 'warn' : 'note') + '">' + x.html + '</span>').join('') + '</div>';
   }
+
+  /* ---- the two timelines ---- */
+  const TL_DAY = { quarter: 12, year: 2.5 };
+  const legendItem = (cls, style, text) => '<span><i' + (cls ? ' class="' + cls + '"' : '') + (style ? ' style="' + style + '"' : '') + '></i>' + text + '</span>';
+  function timelineHtml() {
+    const t = today(), r = TL.range(t);
+    const width = widthFor(r.from, r.to, TL_DAY[zoom] || TL_DAY.quarter);
+    const team = view === 'team';
+    const labelWidth = team ? 200 : 250;
+    const drawn = team
+      ? drawLanes({ from: r.from, to: r.to, today: t, lanes: TL.teamLanes(S, t), width, labelWidth, split: true })
+      : drawMissionRows({ from: r.from, to: r.to, today: t, rows: TL.missionRows(S, t, labelWidth), width, labelWidth, split: true });
+    const legend = team
+      ? legendItem('', 'background:var(--m0)', 'worked on a mission') + legendItem('hatch', '', 'away') + legendItem('dashed', '', 'planned mission') + legendItem('', 'border:1px dashed var(--ink);background:none', '★ event') + legendItem('', 'background:var(--st-blocked);width:2px', 'today')
+      : legendItem('', 'background:var(--m0);height:14px', 'bar thickness is the people who worked') + legendItem('unk', '', 'who? (not recorded)') + legendItem('idle', '', 'idle') + legendItem('blocked', '', 'blocked') + legendItem('dashed', '', 'planned start') + legendItem('', 'background:var(--st-blocked);width:2px', 'today');
+    const away = team ? [] : H.everyoneAway(S, t, 14);
+    const warn = away.length
+      ? '<ul class="heads" id="tl-warn">' + away.map((x) => '<li class="warn"><button type="button" class="linkbtn" data-open="' + esc(x.id) + '">' + esc(x.id) + '</button> · ' + esc(x.text) + ' (' + namesHtml(x.people, ', ') + ')</li>').join('') + '</ul>'
+      : '';
+    return '<div class="tlhead"><h2>' + (team ? 'Team timeline' : 'Mission timeline') + '</h2><span class="soft">the last 12 months and the next 8 weeks</span>' +
+      '<div class="seg" role="group" aria-label="Zoom"><button type="button" data-zoom="quarter" aria-pressed="' + (zoom === 'quarter') + '">3 months</button><button type="button" data-zoom="year" aria-pressed="' + (zoom === 'year') + '">1 year</button></div></div>' +
+      warn + '<div class="legend">' + legend + '</div>' +
+      '<div class="tl"><div class="tl-labels" id="tl-labels">' + drawn.labels + '</div><div class="scroll" id="tl-scroll">' + drawn.plot + '</div></div>';
+  }
+  // Opens a timeline with today in view, or where the person had scrolled it to.
+  function showTimelineAtToday() {
+    const sc = $('tl-scroll');
+    if (!sc) return;
+    if (tlLeft !== null) { sc.scrollLeft = tlLeft; return; }
+    const r = TL.range(today());
+    const total = H.daysBetween(r.from, r.to) + 1;
+    const at = (H.daysBetween(r.from, today()) / total) * (sc.scrollWidth - 10);
+    sc.scrollLeft = Math.max(0, at - sc.clientWidth * 0.65);
+    tlLeft = sc.scrollLeft;
+  }
+  document.addEventListener('scroll', (e) => { if (e.target && e.target.id === 'tl-scroll') tlLeft = e.target.scrollLeft; }, true);
 
   function renderBoard() {
     const open = openIds();
@@ -280,7 +360,7 @@
       const m = M[nextIds[0]];
       const then = nextIds.slice(1, 3).map((id) => '<button type="button" data-open="' + esc(id) + '">' + esc(M[id].title) + '</button>').join(' and ');
       $('next').innerHTML = '<small>Next mission you can start</small><h1><button type="button" data-open="' + esc(nextIds[0]) + '">' + esc(m.title) + '</button></h1>' +
-        '<p>' + lLabel(m.length) + (m.people.length ? ', for ' + esc(m.people.join(' + ')) : '') + (m.due ? ', ' + dueHtml(m.due) : '') + (then ? '. After that: ' + then : '') + '</p>';
+        '<p>' + lLabel(m.length) + (m.people.length ? ', for ' + esc(m.people.map(plainName).join(' + ')) : '') + (m.due ? ', ' + dueHtml(m.due) : '') + (then ? '. After that: ' + then : '') + '</p>';
     } else {
       $('next').innerHTML = '<small>Next mission you can start</small><h1>Nothing is free to start</h1><p>Every open mission is being worked on, parked or blocked.</p>';
     }
@@ -303,11 +383,16 @@
       LENGTHS.forEach((l) => { html += '<div class="colhead">' + l.label + ' <span class="n">' + open.filter((id) => M[id].length === l.key).length + '</span> <span class="hint">' + l.hint + '</span></div>'; });
       LENGTHS.forEach((l) => { html += '<div class="cell" data-length="' + l.key + '">' + open.filter((id) => M[id].length === l.key).map((id) => cardHtml(id, true)).join('') + '</div>'; });
       html += '</div>';
+    } else if (view === 'team' || view === 'timeline') {
+      html += timelineHtml();
     } else {
       html += '<div class="grid by-rank"><div class="colhead">Most important first <span class="hint">drag to reorder across every status and length</span></div><div class="cell">' + open.map((id) => cardHtml(id, true)).join('') + '</div></div>';
     }
     $('board').innerHTML = html;
+    $('donebar').hidden = view === 'team' || view === 'timeline';
+    showTimelineAtToday();
     const done = S.missions.filter((m) => m.status === 'done').map((m) => m.id);
+    if (!$('teampanel').hidden) renderTeam();
     $('donebar').innerHTML = '<span>Drop a mission here when it is done' + (done.length ? ' (' + done.length + ' so far)' : '') + '</span>' + done.map((id) => cardHtml(id, false)).join('');
     $('log').innerHTML = S.log.length
       ? S.log.map((e) => '<li><span class="when">' + esc(when(e.time)) + '</span><span class="who">' + esc(e.by || '') + '</span>' + (e.undo ? '<span class="who">undo</span>' : '') +
@@ -324,6 +409,19 @@
     }
     return '<div class="notice" id="notes-notice"' + (notesStale ? '' : ' hidden') + '>These notes were changed elsewhere; you will be asked what to keep when you save.</div>' +
       '<textarea class="notes-edit" id="notes-edit" aria-label="Notes">' + esc(notesDraft) + '</textarea>';
+  }
+  function peopleList() {
+    return '<datalist id="people-list">' + currentMembers().map((p) => '<option value="' + esc(p.name) + '"></option>').join('') + '<option value="reserve/">outside the team</option></datalist>';
+  }
+  // The names of one work period; unknown names get an editor.
+  function periodWho(p, i) {
+    if (p.people && p.people.length) return '<div class="pwho">' + namesHtml(p.people, ', ') + '</div>';
+    if (p.people) return '<div class="pwho">nobody</div>';
+    return '<div class="pwho"><span class="who">who?</span><input class="field" data-pwho="' + i + '" list="people-list" placeholder="Names, press Enter" aria-label="Who worked in this period"></div>';
+  }
+  function notesSheet(heading, notes, where) {
+    return '<div class="sheet"><div class="bar"><h2>' + heading + '</h2><span>' + (notesConflict ? '' : (editingNotes ? '<button type="button" class="linkbtn" data-cancel-notes>Cancel</button> &nbsp; ' : '') + '<button type="button" class="linkbtn" data-edit-notes>' + (editingNotes ? 'Save notes' : 'Edit') + '</button>') + '</span></div>' +
+      (editingNotes ? notesEditor() : '<div class="notes">' + rich(notes, where) + '</div>') + '</div>';
   }
   function renderPage() {
     const id = pageId, m = M[id], open = openIds();
@@ -350,54 +448,83 @@
       : '';
     const mine = [];
     S.log.forEach((e) => (e.lines || []).forEach((l) => { if (l.indexOf(id + ' ') === 0) mine.push('<li><span class="when">' + esc(when(e.time)) + '</span><span class="who">' + esc(e.by || '') + '</span>' + esc(l) + '</li>'); }));
+    const heads = noteItems(id);
+    const cyc = TL.cycleRow(S, id, today());
+    const cycle = '<div class="sheet"><h2>Cycle</h2>' + (cyc.empty ? '<div class="none" id="cycle-none">Not started yet.</div>'
+      : '<div class="legend">' + legendItem('', 'background:var(--m0);height:14px', 'bar thickness is the people who worked') + legendItem('unk', '', 'who? (not recorded)') + legendItem('idle', '', 'idle') + legendItem('blocked', '', 'blocked') + legendItem('dashed', '', 'planned start') + legendItem('', 'background:var(--st-blocked);width:2px', 'today') + '</div>' +
+        '<div class="scroll" id="cycle">' + drawMissionRows({ from: cyc.from, to: cyc.to, today: today(), rows: cyc.rows, width: 880, labelWidth: 6, rowHeight: 44 }) + '</div>') + '</div>';
     $('pageview').innerHTML =
       '<div class="page-top"><button type="button" class="btn" data-back>Back to board</button><span class="id">' + esc(id) + '</span></div>' +
       '<input class="page-title" data-f="title" aria-label="Title" value="' + esc(m.title) + '">' +
       '<div class="page"><div>' +
-        '<div class="sheet"><div class="bar"><h2>Notes and context</h2><span>' + (notesConflict ? '' : (editingNotes ? '<button type="button" class="linkbtn" data-cancel-notes>Cancel</button> &nbsp; ' : '') + '<button type="button" class="linkbtn" data-edit-notes>' + (editingNotes ? 'Save notes' : 'Edit') + '</button>') + '</span></div>' +
-          (editingNotes ? notesEditor() : '<div class="notes">' + rich(m.notes) + '</div>') + '</div>' +
+        (heads.length ? '<div class="sheet"><ul class="heads" id="heads">' + heads.map((x) => '<li' + (x.warn ? ' class="warn"' : '') + '>' + x.html + '</li>').join('') + '</ul></div>' : '') +
+        cycle +
+        notesSheet('Notes and context', m.notes, NOTE) +
         '<div class="sheet"><div class="bar"><h2>Mails and links</h2><span><button type="button" class="linkbtn" data-add="mail">Add mail</button> &nbsp; <button type="button" class="linkbtn" data-add="link">Add link</button></span></div>' +
           (mails + links || '<div class="none">Nothing attached yet.</div>') + addForm + '</div>' +
       '</div><div class="side">' +
         '<label>Status<select class="field" data-f="status">' + opt(STATUSES, m.status) + '</select></label>' +
         '<label>Length<select class="field" data-f="length">' + opt(LENGTHS, m.length) + '</select></label>' +
         (m.status === 'done' ? '' : '<label>Importance<span class="rankrow"><input class="field" type="number" min="1" max="' + open.length + '" data-rankpos value="' + (open.indexOf(id) + 1) + '"> of ' + open.length + '</span></label>') +
-        '<label>Who does it<span class="people">' + (m.people.map((p) => '<span class="person">' + esc(p) + '<button type="button" class="x" data-rm-person="' + esc(p) + '" aria-label="Remove ' + esc(p) + '">×</button></span>').join('') || '<span class="none">nobody yet</span>') + '</span><input class="field" data-add-person placeholder="Add a person, press Enter"></label>' +
+        '<label>Who does it<span class="people">' + (m.people.map((p) => '<span class="person">' + nameHtml(p) + '<button type="button" class="x" data-rm-person="' + esc(p) + '" aria-label="Remove ' + esc(p) + '">×</button></span>').join('') || '<span class="none">nobody yet</span>') + '</span><input class="field" data-add-person list="people-list" placeholder="Add a person, press Enter">' + peopleList() + '</label>' +
         '<label>Waiting on<input class="field" data-f="waiting" value="' + esc(m.waiting) + '" placeholder="person or team"></label>' +
         '<label>Deadline<input class="field" type="date" data-f="due" value="' + esc(m.due) + '"></label>' +
         '<label>Partners<input class="field" data-f="partners" value="' + esc(m.partners) + '"></label>' +
         '<h2>When it was worked on</h2>' +
-        (m.periods.map((p, i) => '<div class="period"><input class="field" type="date" data-p="' + i + '" data-k="from" value="' + esc(p.from) + '" aria-label="From"><span>to</span><input class="field" type="date" data-p="' + i + '" data-k="to" value="' + esc(p.to) + '" aria-label="To, empty while ongoing"><button type="button" class="x" data-rm-period="' + i + '" aria-label="Remove period">×</button></div>').join('') || '<div class="none">Not started yet.</div>') +
+        (m.periods.map((p, i) => '<div class="period"><input class="field" type="date" data-p="' + i + '" data-k="from" value="' + esc(p.from) + '" aria-label="From"><span>to</span><input class="field" type="date" data-p="' + i + '" data-k="to" value="' + esc(p.to) + '" aria-label="To, empty while ongoing"><button type="button" class="x" data-rm-period="' + i + '" aria-label="Remove period">×</button></div>' + periodWho(p, i)).join('') || '<div class="none">Not started yet.</div>') +
         '<button type="button" class="linkbtn" data-add-period>Add a period</button>' +
         '<h2>Changes to this mission</h2><ul class="mini" id="minilog">' + (mine.join('') || '<li>None yet.</li>') + '</ul>' +
       '</div></div>';
   }
 
-  /* ---- navigation: the open mission page is in the URL hash ---- */
-  const idFromHash = () => { const m = /^#(M-\d{3,})$/.exec(location.hash); return m ? m[1] : null; };
-  function setPage(id) {
-    if (id === pageId) return;
-    pageId = id;
+  /* ---- navigation: the open mission or person page is in the URL hash ---- */
+  // A place is a mission id ("M-003") or "person=<name>".
+  const isPerson = (place) => !!place && place.indexOf('person=') === 0;
+  const samePlace = (a, b) => (a || '').toLowerCase() === (b || '').toLowerCase();
+  function placeFromHash() {
+    let m = /^#(M-\d{3,})$/.exec(location.hash);
+    if (m) return m[1];
+    m = /^#person=(.+)$/.exec(location.hash);
+    if (!m) return null;
+    try { return 'person=' + decodeURIComponent(m[1]); } catch (e) { return null; }
+  }
+  const hashOf = (place) => '#' + (isPerson(place) ? 'person=' + encodeURIComponent(place.slice(7)) : place);
+  const currentPlace = () => pageId || (personName ? 'person=' + personName : null);
+  const placeExists = (place) => (isPerson(place) ? !!H.findPerson(S, place.slice(7)) : !!M[place]);
+  function setPage(place) {
+    if (place === currentPlace()) return;
+    pageId = place && !isPerson(place) ? place : null;
+    personName = isPerson(place) ? place.slice(7) : null;
     editingNotes = false; notesStale = false; notesConflict = null; adding = null; addDraft = {}; touched = false;
     render();
     window.scrollTo(0, 0);
     flushPending();
   }
-  function navigate(id) {
-    try { history.pushState({ board: true }, '', id ? '#' + id : location.pathname + location.search); } catch (e) { /* ignore */ }
-    setPage(id);
+  function navigate(place) {
+    try { history.pushState({ board: true }, '', place ? hashOf(place) : location.pathname + location.search); } catch (e) { /* ignore */ }
+    setPage(place);
+  }
+  // Like navigate, but unsaved notes are saved first through the guarded path.
+  function goTo(place) {
+    if (onPage() && editingNotes) {
+      if (notesConflict) { $('notes-mine').focus(); return; }
+      saveNotes().then((saved) => { if (saved) navigate(place); });
+      return;
+    }
+    navigate(place);
   }
   function goBack() {
     if (history.state && history.state.board) history.back(); else navigate(null);
   }
   function onLocation() {
-    const id = idFromHash();
-    const target = id && (!loaded || M[id]) ? id : null;
-    if (pageId && editingNotes) {
-      if (target === pageId) return;
+    const place = placeFromHash();
+    const target = place && (!loaded || placeExists(place)) ? place : null;
+    const here = currentPlace();
+    if (here && editingNotes) {
+      if (samePlace(target, here)) return;
       if (notesConflict || sameNotes(notesDraft) !== sameNotes(notesBase)) {
         // unsaved notes: stay on the page, save through the guarded path, leave only when it worked
-        try { history.pushState({ board: true }, '', '#' + pageId); } catch (e) { /* ignore */ }
+        try { history.pushState({ board: true }, '', hashOf(here)); } catch (e) { /* ignore */ }
         if (leaving || notesConflict) return;
         leaving = true;
         saveNotes().then((saved) => { leaving = false; if (saved) navigate(target); });
@@ -490,6 +617,7 @@
   }
   // Where a dropped mail goes: the open mission page, a card, or (anywhere else on the board) a new mission.
   function fileTarget(el) {
+    if (personName) return { id: null, el: $('pageview') };
     if (pageId && M[pageId]) return { id: pageId, el: $('pageview') };
     const card = el && el.closest && el.closest('.card');
     if (card && M[card.dataset.id]) return { id: card.dataset.id, el: card };
@@ -511,7 +639,8 @@
     const t = fileTarget(e.target);
     if (!t.el.classList.contains('fileover')) { clearFileUi(); t.el.classList.add('fileover'); }
     document.body.classList.add('filedrag');
-    if (!$('drophint').classList.contains('saving')) hint(t.id ? 'Drop to attach the mail to ' + t.id + ': ' + M[t.id].title : 'Drop to start a new mission from the mail');
+    if (personName) hint('Mails attach to a mission: open one first, or drop on the board');
+    else if (!$('drophint').classList.contains('saving')) hint(t.id ? 'Drop to attach the mail to ' + t.id + ': ' + M[t.id].title : 'Drop to start a new mission from the mail');
     // dragleave is unreliable when the pointer leaves the window; dragover repeats while it stays.
     clearTimeout(fileDragTimer);
     fileDragTimer = setTimeout(endFileDrag, 400);
@@ -530,13 +659,13 @@
     const t = fileTarget(e.target);
     const files = Array.from(e.dataTransfer.files || []);
     endFileDrag();
-    if (files.length) saveMails(files, t.id);
+    if (files.length && !personName) saveMails(files, t.id);
   });
 
   async function upload(url, f) {
     let res;
     try {
-      res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+      res = await api(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
     } catch (e) {
       return { ok: false, error: '"' + f.name + '" could not be sent. Drop files, not folders, and check that the board server is running.' };
     }
@@ -578,12 +707,13 @@
   // Saves through the guarded path. Resolves true when the editor closed (saved or nothing to save),
   // false when the save was refused and the editor (or the conflict choice) is still on the page.
   function saveNotes() {
-    const id = pageId, ta = $('notes-edit');
+    const id = pageId, who = personName, ta = $('notes-edit');
     const v = ta ? ta.value : notesDraft, base = notesBase;
     notesConflict = null; notesStale = false;
     if (sameNotes(v) === sameNotes(base)) { editingNotes = false; render(); flushPending(); return Promise.resolve(true); }
     editingNotes = false;
-    return apply({ changes: [{ type: 'notes', id, text: v, expect: base }] }, { quiet: true }).then((r) => {
+    const change = id ? { type: 'notes', id, text: v, expect: base } : { type: 'person-notes', name: who, text: v, expect: base };
+    return apply({ changes: [change] }, { quiet: true }).then((r) => {
       if (r.ok) { flushPending(); return true; }
       editingNotes = true; notesDraft = v;
       if (r.code === 'notes-changed') { notesConflict = { mine: v, current: r.notes || '' }; clearError(); }
@@ -622,6 +752,137 @@
     });
   }
 
+  /* ---- the person page and the team list ---- */
+  const MONTHS_BACK = 365, DAYS_AHEAD = 56;
+  const dateOf = (d) => (d ? shortDate(d) : '');
+  const rangeOf = (from, to) => (to ? H.rangeText(from, to) : shortDate(from) + ' on');
+  const countOf = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+  const splitNames = (text) => text.split(/,|\band\b|\+/).map((s) => s.trim()).filter(Boolean);
+
+  // The three lanes of one person for drawLanes: missions, absences, plans (the reserve has only missions).
+  function personLanes(h, t) {
+    const lanes = [];
+    const stretches = [];
+    h.recent.forEach((g, i) => {
+      const lastEnd = g.stretches.reduce((x, s) => (s.end > x ? s.end : x), '');
+      g.stretches.forEach((s) => {
+        const who = s.who ? ' · ' + s.who : '';
+        stretches.push({
+          kind: 'work', from: s.from, to: s.end, sub: i, color: missionColor(g.id),
+          after: s.end === lastEnd ? g.id + who : '',
+          title: g.id + ' ' + g.title + ': ' + rangeOf(s.from, s.to) + (s.open ? ' (still going)' : '') + (s.who ? ' · ' + s.who : '') + ' · with ' + (s.coworkers.length ? s.coworkers.map(plainName).join(', ') : 'nobody'),
+          attrs: { 'data-open': g.id }
+        });
+      });
+    });
+    lanes.push({ label: 'Missions', items: stretches });
+    if (h.reserve) return lanes;
+    const away = h.away.map((a) => ({ kind: 'away', from: a.from, to: a.to, text: a.reason, title: h.name + ': ' + (a.reason || 'away') + ' ' + rangeOf(a.from, a.to) }));
+    if (h.left) away.push({ kind: 'away', from: addDays(h.left, 1), to: '', text: 'left', title: h.name + ' left on ' + shortDate(h.left) });
+    lanes.push({ label: 'Absences', items: away });
+    const plans = h.events.map((ev) => ({ kind: 'event', sub: 0, from: ev.from, to: ev.to || ev.from, after: ev.text, title: ev.text + ' ' + rangeOf(ev.from, ev.to) }));
+    h.plans.forEach((pl) => { if (pl.bar) plans.push({ kind: 'plan', sub: h.events.length ? 1 : 0, from: pl.bar.from, to: pl.bar.to, overdue: pl.overdue, color: missionColor(pl.id), text: pl.id + ' planned', title: pl.text + ': ' + pl.id + ' ' + pl.title + (pl.overdue ? ' (the date has passed)' : ''), attrs: { 'data-open': pl.id } }); });
+    lanes.push({ label: 'Plans', items: plans });
+    return lanes;
+  }
+
+  function stretchLine(s) {
+    const when = s.open ? shortDate(s.from) + ' to now' : rangeOf(s.from, s.to);
+    const who = s.who ? esc(s.who) + ', ' : '';
+    const with_ = s.coworkers.length ? 'with ' + namesHtml(s.coworkers, ', ') : 'on their own';
+    return when + ', ' + who + with_ + ', ' + countOf(s.workdays, 'workday') + (s.awayDays ? ' (' + countOf(s.awayDays, 'day') + ' away)' : '');
+  }
+
+  function entryRow(text, kind, arg, over) {
+    return '<div class="entry' + (over ? ' over' : '') + '"><span>' + text + '</span><button type="button" class="x" data-rm-entry="' + kind + '" data-arg="' + esc(arg) + '" aria-label="Remove">×</button></div>';
+  }
+  const addForm = (kind, fields, label) => '<form class="addline" data-form="' + kind + '">' + fields + '<div><button type="submit" class="btn">' + label + '</button></div></form>';
+
+  function renderPerson() {
+    const t = today();
+    const h = H.personHistory(S, personName, t);
+    const p = H.findPerson(S, personName);
+    const name = h.reserve ? 'Outside people' : h.name;
+    const from = addDays(t, -MONTHS_BACK), to = addDays(t, DAYS_AHEAD);
+    const missionNames = (ids) => ids.map((id) => '<button type="button" class="linkbtn" data-open="' + esc(id) + '">' + esc(id) + '</button>').join(', ');
+    const status = (k) => '<span class="chip" style="--st:var(--st-' + esc(k) + ')">' + esc(sLabel(k)) + '</span>';
+
+    const legend = '<div class="legend"><span><i style="background:var(--m0)"></i>work</span>' + (h.reserve ? '' : '<span><i class="hatch"></i>away</span><span><i class="dashed"></i>plan or event</span>') + '<span><i style="background:var(--st-blocked);width:2px"></i>today</span></div>';
+    const chart = '<div class="sheet"><h2>The last 12 months</h2>' + legend + '<div class="scroll" id="lanes">' + drawLanes({ from, to, today: t, lanes: personLanes(h, t) }) + '</div></div>';
+
+    const recent = h.recent.length
+      ? '<ol class="hist">' + h.recent.map((g) => '<li data-hist="' + esc(g.id) + '"><div class="what"><button type="button" data-open="' + esc(g.id) + '">' + esc(g.id) + ' · ' + esc(g.title) + '</button> ' + status(g.status) + '</div><ul>' +
+        g.stretches.map((s) => '<li>' + stretchLine(s) + '</li>').join('') + '<li>' + countOf(g.workdays, 'workday') + ' in all</li></ul></li>').join('') + '</ol>'
+      : '<div class="none">No work in the last 12 months.</div>';
+    const full = h.full.length
+      ? '<ol class="fulllist" id="fulllist">' + h.full.map((f) => '<li><button type="button" data-open="' + esc(f.id) + '">' + esc(f.text) + '</button></li>').join('') + '</ol>'
+      : '<div class="none">Nothing yet.</div>';
+
+    let side = '<h2>Today</h2><p class="' + 'state ' + h.state.kind + '">' + esc(h.state.text) + (h.state.missions.length ? ' · on ' + missionNames(h.state.missions) : '') + '</p>';
+    if (h.warnings.length) side += '<div class="warnbox">' + h.warnings.map(esc).join('<br>') + '</div>';
+    if (h.reserve) {
+      side += '<h2>Names seen</h2>' + (h.outsiders.length ? h.outsiders.map((o) => '<div class="entry"><span>' + esc(o.name || 'unnamed') + '</span><span>' + missionNames(o.missions) + '</span></div>').join('') : '<div class="none">Nobody yet.</div>');
+    } else {
+      const open = S.order.filter((id) => !p.next.some((n) => n.id === id));
+      side += '<label>Last day on the team<input class="field" type="date" data-pf="left" value="' + esc(p.left) + '"></label>';
+      side += '<h2>Next</h2>' + (p.next.map((n) => entryRow(esc(n.id + (M[n.id] ? ' ' + M[n.id].title : '')) + (n.from ? ' (from ' + dateOf(n.from) + ')' : ''), 'next', n.id, !!n.from && n.from < t && M[n.id] && M[n.id].status !== 'done')).join('') || '<div class="none">Nothing planned.</div>') +
+        (open.length ? addForm('next', '<select class="field" name="id" aria-label="Mission">' + open.map((id) => '<option value="' + esc(id) + '">' + esc(id + ' ' + M[id].title) + '</option>').join('') + '</select><input class="field" type="date" name="from" aria-label="Planned start, optional">', 'Plan it') : '');
+      side += '<h2>Goals</h2>' + (p.goals.map((g, i) => entryRow(esc(g.text) + (g.by ? ' (by ' + dateOf(g.by) + ')' : ''), 'goal', i)).join('') || '<div class="none">No goals.</div>') +
+        addForm('goal', '<input class="field" name="text" placeholder="Goal" aria-label="Goal"><input class="field" type="date" name="by" aria-label="By, optional">', 'Add goal');
+      side += '<h2>Events</h2>' + (p.events.map((ev, i) => entryRow(esc(ev.text) + ' ' + rangeOf(ev.from, ev.to === ev.from ? '' : ev.to).replace(/ on$/, ''), 'event', i)).join('') || '<div class="none">No events.</div>') +
+        addForm('event', '<input class="field" name="text" placeholder="Event, for example a course" aria-label="Event"><div class="row"><input class="field" type="date" name="from" aria-label="From"><input class="field" type="date" name="to" aria-label="To, optional"></div>', 'Add event');
+      side += '<h2>Absences</h2>' + (p.away.map((a, i) => entryRow(esc((a.reason || 'away') + ', ') + (a.to ? esc(rangeOf(a.from, a.to)) : 'from ' + esc(dateOf(a.from)) + ', back unknown'), 'away', i)).join('') || '<div class="none">None recorded.</div>') +
+        addForm('away', '<div class="row"><input class="field" type="date" name="from" aria-label="From"><input class="field" type="date" name="to" aria-label="To, empty when the return is unknown"></div><input class="field" name="reason" list="kinds" placeholder="vacation, sick, reserve duty, course" aria-label="Kind of absence" autocomplete="off"><datalist id="kinds"><option value="vacation"></option><option value="sick"></option><option value="reserve duty"></option><option value="course"></option></datalist>', 'Add absence');
+    }
+
+    $('pageview').innerHTML =
+      '<div class="page-top"><button type="button" class="btn" data-back>Back to board</button><span class="id">' + (h.reserve ? 'Outside the team' : 'Person') + '</span></div>' +
+      '<div class="pagehead"><h1 id="person-name">' + esc(name) + '</h1><span class="state ' + h.state.kind + '">' + esc(h.state.text) + '</span></div>' +
+      '<div class="page"><div>' + chart +
+        '<div class="sheet"><h2>Recent history</h2>' + recent + '</div>' +
+        '<div class="sheet"><h2>Full history</h2>' + full + '</div>' +
+        notesSheet('Notes', p.notes, null) +
+      '</div><div class="side">' + side + '</div></div>';
+  }
+
+  // Edits on the person page go through /api/apply like every other change.
+  function personClick(t) {
+    const name = personName;
+    const rm = t.closest('[data-rm-entry]');
+    if (rm) {
+      const kind = rm.dataset.rmEntry;
+      send([{ type: 'person-entry', name, kind, remove: kind === 'next' ? rm.dataset.arg : +rm.dataset.arg }]);
+    }
+  }
+  $('pageview').addEventListener('submit', (e) => {
+    const f = e.target.closest && e.target.closest('form[data-form]');
+    if (!f || !personName) return;
+    e.preventDefault();
+    const kind = f.dataset.form, v = (n) => (f.elements[n] ? f.elements[n].value.trim() : '');
+    touched = false;
+    let add;
+    if (kind === 'away') { if (!v('from')) { f.elements.from.focus(); return; } add = { from: v('from'), to: v('to'), reason: v('reason') }; }
+    else if (kind === 'next') add = { id: v('id'), from: v('from') };
+    else if (kind === 'goal') { if (!v('text')) { f.elements.text.focus(); return; } add = { text: v('text'), by: v('by') }; }
+    else { if (!v('text') || !v('from')) { f.elements[v('text') ? 'from' : 'text'].focus(); return; } add = { text: v('text'), from: v('from'), to: v('to') }; }
+    send([{ type: 'person-entry', name: personName, kind, add }]);
+  });
+
+  function renderTeam() {
+    $('teamlist').innerHTML = H.team(S, today()).map((h) => '<div class="teamrow"><a class="nm" href="#person=' + encodeURIComponent(h.name) + '" data-person="' + esc(h.name) + '" draggable="false">' + esc(h.reserve ? 'reserve' : h.name) + '</a><span class="st ' + h.state.kind + '">' + esc(h.state.text) + '</span>' +
+      (h.state.missions.length && !h.reserve ? '<span class="soft">on ' + h.state.missions.map((id) => '<button type="button" class="linkbtn" data-open="' + esc(id) + '">' + esc(id) + '</button>').join(', ') + '</span>' : '') + '</div>').join('') || '<div class="none">Nobody yet.</div>';
+  }
+  function toggleTeam() {
+    const panel = $('teampanel');
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) { renderTeam(); $('team-new').focus(); }
+  }
+  function addPerson(input) {
+    const name = input.value.trim();
+    if (!name) { input.focus(); return; }
+    apply({ changes: [{ type: 'person-new', name }] }).then((r) => { if (r.ok) input.value = ''; });
+  }
+
   /* ---- clicks ---- */
   function copyText(text, btn) {
     const done = () => { const old = btn.textContent; btn.textContent = 'Copied'; setTimeout(() => { btn.textContent = old; }, 1500); };
@@ -645,11 +906,18 @@
     if (launch) { launchTarget(launch); return; }
     if (t.closest('#errclose')) { clearError(); return; }
     const sw = t.closest('.switch button');
-    if (sw) { view = sw.dataset.view; store.set('view', view); render(); return; }
+    if (sw) { view = sw.dataset.view; store.set('view', view); tlLeft = null; render(); return; }
+    const zm = t.closest('[data-zoom]');
+    if (zm) { zoom = zm.dataset.zoom; store.set('zoom', zoom); tlLeft = null; render(); return; }
+    const who = t.closest('[data-person]');
+    if (who) { e.preventDefault(); goTo('person=' + who.dataset.person); return; }
     const opener = t.closest('[data-open], .card');
-    if (opener) { navigate(opener.dataset.open || opener.dataset.id); return; }
-    if (!pageId) return;
-    const id = pageId, m = M[id];
+    if (opener) { goTo(opener.dataset.open || opener.dataset.id); return; }
+    if (t.closest('#teambtn')) { toggleTeam(); return; }
+    if (t.closest('#team-close')) { $('teampanel').hidden = true; return; }
+    if (t.closest('#team-add')) { addPerson($('team-new')); return; }
+    if (!onPage()) return;
+    const id = pageId, m = id ? M[id] : null;
     if (t.closest('[data-back]')) {
       if (!editingNotes) { goBack(); return; }
       if (notesConflict) { $('notes-mine').focus(); return; }
@@ -666,9 +934,10 @@
     if (t.closest('[data-cancel-notes]')) { editingNotes = false; render(); flushPending(); return; }
     if (t.closest('[data-edit-notes]')) {
       if (editingNotes) saveNotes();
-      else { editingNotes = true; notesStale = false; notesDraft = m.notes; notesBase = m.notes; render(); $('notes-edit').focus(); }
+      else { const cur = id ? m.notes : H.findPerson(S, personName).notes; editingNotes = true; notesStale = false; notesDraft = cur; notesBase = cur; render(); $('notes-edit').focus(); }
       return;
     }
+    if (personName) { personClick(t); return; }
     const add = t.closest('[data-add]');
     if (add) { adding = add.dataset.add; addDraft = {}; render(); const f = document.querySelector('.addform .field'); if (f) f.focus(); return; }
     if (t.closest('[data-cancel-item]')) { adding = null; addDraft = {}; render(); flushPending(); return; }
@@ -693,15 +962,21 @@
     if ((b = t.closest('[data-rm-period]'))) { send([{ type: 'period', id, remove: +b.dataset.rmPeriod }]); return; }
     if (t.closest('[data-add-period]')) {
       // Open only while work is going on and none is open; otherwise a one-day period to edit.
-      const m = M[id], today = localDate();
+      const m = M[id], day = today();
       const open = m.status === 'working' && !m.periods.some((p) => !p.to);
-      send([{ type: 'period', id, add: { from: today, to: open ? '' : today } }]);
+      send([{ type: 'period', id, add: { from: day, to: open ? '' : day } }]);
     }
   });
 
   /* ---- edits on the mission page ---- */
   $('pageview').addEventListener('change', (e) => {
     const t = e.target, id = pageId;
+    if (personName && t.dataset.pf === 'left') {
+      touched = false;
+      const p = H.findPerson(S, personName);
+      if (t.value !== (p.left || '')) send([{ type: 'person-set', name: personName, field: 'left', value: t.value }]).then(() => flushPending());
+      return;
+    }
     if (!id || !M[id]) return;
     touched = false;
     const m = M[id];
@@ -731,15 +1006,22 @@
 
   document.addEventListener('keydown', (e) => {
     const t = e.target;
-    if (e.key === 'Escape' && pageId && !editingNotes && !adding && !(t.matches && t.matches('input, textarea, select'))) { goBack(); return; }
+    if (e.key === 'Escape' && onPage() && !editingNotes && !adding && !(t.matches && t.matches('input, textarea, select'))) { goBack(); return; }
     if (e.key !== 'Enter' && e.key !== ' ') return;
     if (t.classList && t.classList.contains('card')) { e.preventDefault(); navigate(t.dataset.id); return; }
     if (e.key === 'Enter' && t.dataset && t.dataset.addPerson !== undefined && t.value.trim()) {
-      const names = t.value.split(/,|\band\b|\+/).map((s) => s.trim()).filter(Boolean);
+      const names = splitNames(t.value);
       t.value = ''; touched = false;
       send(names.map((n) => ({ type: 'person', id: pageId, add: n })));
       return;
     }
+    if (e.key === 'Enter' && t.dataset && t.dataset.pwho !== undefined && t.value.trim()) {
+      const names = splitNames(t.value);
+      t.value = ''; touched = false;
+      send([{ type: 'period', id: pageId, set: { index: +t.dataset.pwho, people: names } }]);
+      return;
+    }
+    if (e.key === 'Enter' && t.id === 'team-new') { e.preventDefault(); addPerson(t); return; }
     if (e.key === 'Enter' && t.id === 'cmdtext') { e.preventDefault(); applyText(); return; }
     if (e.key === 'Enter' && t.dataset && t.dataset.f && t.tagName === 'INPUT') { t.blur(); }
   });
@@ -789,6 +1071,10 @@
   }
   $('theme').addEventListener('click', () => { theme = THEMES[(THEMES.indexOf(theme) + 1) % 3]; store.set('theme', theme); applyTheme(); });
 
+  $('lock').addEventListener('click', () => {
+    post('/api/logout', {}).then(() => toLogin());
+  });
+
   /* ---- live refresh ---- */
   function connect() {
     const es = new EventSource('/api/events');
@@ -796,16 +1082,22 @@
     es.addEventListener('changed', requestRefresh);
     es.addEventListener('error', () => {
       showConn(true);
-      if (es.readyState === 2) { es.close(); setTimeout(connect, 2000); }
+      if (es.readyState === 2) {
+        es.close();
+        // A refused stream looks like any other failure; ask the server whether the board is locked.
+        fetch('/api/state', { cache: 'no-store' }).then((r) => { if (r.status === 401) toLogin(); }).catch(() => {});
+        setTimeout(connect, 2000);
+      }
     });
   }
 
   /* ---- start ---- */
   const savedView = store.get('view'), savedTheme = store.get('theme');
-  if (['status', 'length', 'rank'].indexOf(savedView) >= 0) view = savedView;
+  if (['status', 'length', 'rank', 'team', 'timeline'].indexOf(savedView) >= 0) view = savedView;
+  if (['quarter', 'year'].indexOf(store.get('zoom')) >= 0) zoom = store.get('zoom');
   if (THEMES.indexOf(savedTheme) >= 0) theme = savedTheme;
   applyTheme();
-  pageId = idFromHash();
+  { const place = placeFromHash(); if (isPerson(place)) personName = place.slice(7); else pageId = place; }
   loadState().catch(() => showConn(true));
   connect();
 })();

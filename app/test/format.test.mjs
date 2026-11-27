@@ -35,7 +35,7 @@ test('header values: missing keys, defaults, people, periods and links', () => {
   assert.equal(m.length, 'short');
   assert.equal(m.waiting, '');
   assert.deepEqual(m.people, ['me', 'Dana']);
-  assert.deepEqual(m.periods, [{ from: '2026-11-10', to: '2026-11-18' }, { from: '2026-11-25', to: '' }]);
+  assert.deepEqual(m.periods, [{ from: '2026-11-10', to: '2026-11-18', people: null }, { from: '2026-11-25', to: '', people: null }]);
   assert.deepEqual(m.links, [{ name: 'A', target: 'x|y' }, { name: '', target: 'plain' }]);
 });
 

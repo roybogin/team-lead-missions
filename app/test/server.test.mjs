@@ -4,18 +4,26 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { startServer } from '../server.mjs';
-import { freshCopy, read, write, tree, logEntries, SAMPLE } from './helpers.mjs';
+import { setTestPassword, loginCookie, freshCopy, read, write, tree, logEntries, SAMPLE } from './helpers.mjs';
+
+// Starts a server on the copy with a password set, and logs in; `s.cookie` is what the requests below send.
+async function start(dir, opts = {}) {
+  await setTestPassword(dir);
+  const s = await startServer({ dataDir: dir, port: 0, ...opts });
+  s.cookie = await loginCookie(s.port);
+  return s;
+}
 
 async function withServer(fn) {
   const dir = await freshCopy();
-  const s = await startServer({ dataDir: dir, port: 0 });
+  const s = await start(dir);
   try { return await fn(s, dir); } finally { await s.close(); }
 }
 
 // Raw request so tests control the path, Host and Origin exactly.
 function req(s, p, { method = 'GET', headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
-    const r = http.request({ host: '127.0.0.1', port: s.port, path: p, method, headers, agent: false }, (res) => {
+    const r = http.request({ host: '127.0.0.1', port: s.port, path: p, method, headers: { ...(s.cookie ? { Cookie: s.cookie } : {}), ...headers }, agent: false }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, buf: Buffer.concat(chunks), text: Buffer.concat(chunks).toString('utf8') }));
@@ -31,7 +39,7 @@ const json = (r) => JSON.parse(r.text);
 // Opens /api/events; resolves helpers to wait for the next `changed` event.
 function openEvents(s) {
   return new Promise((resolve, reject) => {
-    const r = http.get({ host: '127.0.0.1', port: s.port, path: '/api/events', agent: false }, (res) => {
+    const r = http.get({ host: '127.0.0.1', port: s.port, path: '/api/events', headers: { Cookie: s.cookie }, agent: false }, (res) => {
       let seen = 0;
       let buf = '';
       const waiters = [];
@@ -231,7 +239,7 @@ test('oversized body and invalid JSON are 400; simultaneous applies both succeed
 
 test('close() ends event streams and frees the port', async () => {
   const dir = await freshCopy();
-  const s = await startServer({ dataDir: dir, port: 0 });
+  const s = await start(dir);
   const ev = await openEvents(s);
   await s.close();
   await new Promise((r) => (ev.res.destroyed || ev.res.readableEnded ? r() : ev.res.once('close', r).once('end', r)));
@@ -243,9 +251,9 @@ test('close() ends event streams and frees the port', async () => {
 
 test('undo works with an empty request body', async () => {
   const dir = await freshCopy();
-  const srv = await startServer({ dataDir: dir, port: 0 });
+  const srv = await start(dir);
   try {
-    const post = (path, body) => fetch(srv.url.replace(/\/$/, '') + path, { method: 'POST', body });
+    const post = (path, body) => fetch(srv.url.replace(/\/$/, '') + path, { method: 'POST', body, headers: { Cookie: srv.cookie } });
     assert.equal((await post('/api/apply', JSON.stringify({ text: 'M-013 to top' }))).status, 200);
     const res = await post('/api/undo', undefined);
     assert.equal(res.status, 200);
@@ -262,7 +270,7 @@ async function withOpenServer(fn, { opts = {} } = {}) {
   const dir = await freshCopy();
   const calls = [];
   const opener = async (p) => { calls.push(p); };
-  const s = await startServer({ dataDir: dir, port: 0, opener, ...opts });
+  const s = await start(dir, { opener, ...opts });
   try { return await fn(s, dir, calls); } finally { await s.close(); }
 }
 const own = (s) => ({ Origin: `http://localhost:${s.port}`, Host: `localhost:${s.port}` });
@@ -413,7 +421,7 @@ test('open: a network path is never looked at; a Windows server refuses POSIX pa
     assert.deepEqual(calls, ['\\\\no-such-host\\share\\file.docx']);
   }, { opts: { platform: 'win32' } });
   const dir = await freshCopy();
-  const s = await startServer({ dataDir: dir, port: 0, opener: async () => { throw new Error('boom ' + dir); } });
+  const s = await start(dir, { opener: async () => { throw new Error('boom ' + dir); } });
   try {
     const r = await open(s, { id: 'M-003', link: 1 });
     assert.equal(r.status, 400);
@@ -465,3 +473,22 @@ test('a notes change whose expect is out of date is a 400 with a code and the cu
   assert.ok(body.notes.endsWith('agent line\n'));
   assert.deepEqual(await tree(dir), before);
 }));
+
+test('the board gets people and today from /api/state, and only history.mjs and format.mjs from /lib', async () => {
+  await withServer(async (s) => {
+    const state = json(await req(s, '/api/state'));
+    assert.ok(Array.isArray(state.people) && state.people.some((p) => p.name === 'Amir'));
+    assert.match(state.today, /^\d{4}-\d{2}-\d{2}$/);
+    for (const name of ['history.mjs', 'format.mjs']) {
+      const r = await req(s, '/lib/' + name);
+      assert.equal(r.status, 200);
+      assert.match(r.headers['content-type'], /javascript/);
+    }
+    assert.equal((await req(s, '/lib/store.mjs')).status, 404);
+    assert.equal((await req(s, '/lib/changes.mjs')).status, 404);
+    assert.equal((await req(s, '/lib/')).status, 404);
+    assert.equal((await req(s, '/lib/history.mjs/x')).status, 404);
+    assert.equal((await req(s, '/lib/..%2Fserver.mjs')).status, 400);
+    assert.equal((await req(s, '/lib/%2e%2e/server.mjs')).status, 404);
+  });
+});

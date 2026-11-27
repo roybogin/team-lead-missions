@@ -42,6 +42,9 @@ test('every command in AGENT-GUIDE.md runs against a copy of the sample data', a
   const list = examples(md);
   assert.ok(list.length >= 25, 'the guide should show many commands');
   assert.ok(list.some((e) => e.refused), 'the guide should mark at least one refused example');
+  for (const c of ['people', 'person', 'away']) assert.ok(list.some((e) => words(e.cmd)[4] === c), `the guide shows no ${c} command`);
+  assert.ok(list.some((e) => words(e.cmd)[4] === 'away' && words(e.cmd).includes('--days')), 'the guide shows no away --days command');
+  assert.ok(list.some((e) => words(e.cmd)[4] === 'person' && words(e.cmd).includes('--json')), 'the guide shows no person --json command');
 
   const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'missions-guide-'));
   try {
@@ -75,7 +78,7 @@ test('AGENT-GUIDE.md shows a line for every kind of change', async () => {
       for (const c of r.changes) kinds.add(c.type === 'notes' ? (c.find ? 'notes edit' : 'notes replace') : c.type);
     }
   }
-  for (const k of ['set', 'move', 'rank', 'person', 'note', 'notes edit', 'notes replace', 'period', 'link', 'mail', 'attach', 'new']) {
+  for (const k of ['set', 'move', 'rank', 'person', 'note', 'notes edit', 'notes replace', 'period', 'link', 'mail', 'attach', 'new', 'person-new', 'person-entry', 'person-set']) {
     assert.ok(kinds.has(k), `the guide shows no line for ${k}`);
   }
 });

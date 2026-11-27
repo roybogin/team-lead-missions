@@ -9,6 +9,7 @@ import * as F from './format.mjs';
 
 export const missionRel = (id) => `missions/${id}/mission.md`;
 export const mailsPrefix = (id) => `missions/${id}/mails/`;
+export const personRel = (folder) => `people/${folder}/person.md`;
 
 // The id the next `new` change in a group on this snapshot will get.
 export function nextMissionId(snapshot) {
@@ -28,7 +29,8 @@ const SET_FIELDS = ['title', 'status', 'length', 'waiting', 'due', 'partners'];
 const FIELD_ALIASES = { deadline: 'due', 'waiting on': 'waiting', 'waiting for': 'waiting', partner: 'partners' };
 const FIELD_NAMES = { waiting: 'waiting on', due: 'deadline' };
 const NONE = /^(none|no|nothing|empty|-|clear)$/i;
-const CHANGE_TYPES = ['set', 'move', 'rank', 'person', 'note', 'notes', 'period', 'link', 'mail', 'new'];
+const CHANGE_TYPES = ['set', 'move', 'rank', 'person', 'note', 'notes', 'period', 'link', 'mail', 'new',
+  'blocked', 'person-new', 'person-set', 'person-entry', 'person-note', 'person-notes', 'person-rename'];
 
 const EXAMPLES = 'Try: M-013 above M-009, M-010 to top, M-009 priority 3.';
 
@@ -39,7 +41,7 @@ function mailNames(files, id) {
   return Object.keys(files).filter((k) => k.startsWith(pre) && files[k] != null && !k.slice(pre.length).includes('/')).map((k) => k.slice(pre.length)).sort();
 }
 
-// The public state: { missions: [...sorted by id], order: [open ids, cleaned] }.
+// The public state: { missions: [...sorted by id], order: [open ids, cleaned], people: [...sorted by name] }.
 export function buildState(snapshot) {
   const files = snapshot.files;
   const missions = [];
@@ -53,7 +55,15 @@ export function buildState(snapshot) {
     statusOf.set(id, m.status);
   }
   const order = F.cleanOrder(F.parseOrder(files['order.txt']), statusOf);
-  return { missions, order };
+  const people = [];
+  for (const folder of snapshot.peopleFolders || []) {
+    const text = files[personRel(folder)];
+    if (text == null) continue;
+    const p = F.personFromDoc(folder, F.parsePersonDoc(text));
+    if (p.name) people.push(p);
+  }
+  people.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || (a.folder < b.folder ? -1 : 1));
+  return { missions, order, people };
 }
 
 // ---- applying ----
@@ -68,6 +78,11 @@ function load(snapshot, today) {
     w.missions.set(id, { id, rel, doc: F.parseDoc(snapshot.files[rel]) });
   }
   w.maxNumber = max;
+  w.people = new Map();
+  for (const folder of snapshot.peopleFolders || []) {
+    const rel = personRel(folder);
+    if (snapshot.files[rel] != null) w.people.set(folder, { folder, rel, doc: F.parsePersonDoc(snapshot.files[rel]) });
+  }
   const statusOf = new Map([...w.missions.values()].map((m) => [m.id, F.missionStatus(m.doc)]));
   w.order = F.cleanOrder(F.parseOrder(snapshot.files['order.txt']), statusOf);
   w.orderBefore = w.order.slice();
@@ -137,23 +152,31 @@ function show(field, v) {
   return v === '' ? 'empty' : v;
 }
 
-function periodsOf(m) {
-  const { periods, bad } = F.parsePeriods(F.getValue(m.doc, 'periods'));
+// The work periods (key 'periods') or the blocked ranges (key 'blocked') of a mission, to edit and write back.
+function periodsOf(m, key = 'periods') {
+  const { periods, bad } = key === 'blocked' ? F.parseBlocked(F.getValue(m.doc, key)) : F.parsePeriods(F.getValue(m.doc, key));
+  const what = key === 'blocked' ? 'blocked ranges' : 'work periods';
   return {
     periods,
     write() {
-      if (bad.length) refuse(`The work periods of ${m.id} cannot be read ("${bad.join(', ')}"); fix them by hand first.`);
-      F.setValue(m.doc, 'periods', F.formatPeriods(periods));
+      if (bad.length) refuse(`The ${what} of ${m.id} cannot be read ("${bad.join(', ')}"); fix them by hand first.`);
+      F.setValue(m.doc, key, key === 'blocked' ? F.formatBlocked(periods) : F.formatPeriods(periods));
     },
   };
 }
 
-function setStatus(w, m, from, to, lines) {
-  F.setValue(m.doc, 'status', to);
+const missionPeople = (m) => F.parsePeople(F.getValue(m.doc, 'people'));
+// Who a period opened now carries: the mission's people, or unknown when there are none.
+const namesOrUnknown = (people) => (people.length ? people.slice() : null);
+const showNames = (people) => (people && people.length ? people.join(' + ') : 'unknown');
+const sameNames = (a, b) => (a == null || b == null ? a == b : a.length === b.length && a.every((n, i) => n.toLowerCase() === b[i].toLowerCase()));
+
+// The status rules for periods and blocked ranges: what entering `to` opens and what leaving `from` closes.
+function statusPeriods(w, m, from, to, lines) {
   const p = periodsOf(m);
   const open = p.periods.filter((x) => !x.to);
   if (to === 'working' && !open.length) {
-    p.periods.push({ from: w.today, to: '' });
+    p.periods.push({ from: w.today, to: '', people: namesOrUnknown(missionPeople(m)) });
     p.write();
     lines.push(`${m.id} work started ${w.today}`);
   } else if (to !== 'working' && open.length) {
@@ -161,8 +184,272 @@ function setStatus(w, m, from, to, lines) {
     p.write();
     lines.push(`${m.id} work ${to === 'done' ? 'ended' : 'paused'} ${w.today}`);
   }
-  if (to === 'done') w.order = w.order.filter((x) => x !== m.id);
+  const b = periodsOf(m, 'blocked');
+  const openB = b.periods.filter((x) => !x.to);
+  if (to === 'blocked' && !openB.length) {
+    b.periods.push({ from: w.today, to: '' });
+    b.write();
+    lines.push(`${m.id} blocked from ${w.today}`);
+  } else if (to !== 'blocked' && openB.length) {
+    for (const x of openB) x.to = x.from > w.today ? x.from : w.today;
+    b.write();
+    lines.push(`${m.id} blocked until ${w.today}`);
+  }
+}
+
+// Remove the `next:` lines naming mission `id`, from one person or from everyone, and say why.
+function dropNext(w, id, why, lines, only) {
+  for (const p of w.people.values()) {
+    if (only && p !== only) continue;
+    const values = F.getValues(p.doc, 'next');
+    for (let i = values.length - 1; i >= 0; i--) {
+      const item = F.parseNext(values[i]);
+      if (!item || item.id !== id) continue;
+      F.removeValue(p.doc, 'next', i);
+      lines.push(`${personName(p)} next-: ${ENTRY_KINDS.next.label(item)} (${why})`);
+    }
+  }
+}
+
+function setStatus(w, m, from, to, lines) {
+  F.setValue(m.doc, 'status', to);
+  statusPeriods(w, m, from, to, lines);
+  if (to === 'done') { w.order = w.order.filter((x) => x !== m.id); dropNext(w, m.id, 'done', lines); }
   else if (from === 'done' && !w.order.includes(m.id)) w.order.push(m.id);
+}
+
+// Notes of a mission or a person: `doc` is its file, `label` what the refusals and log lines call it.
+function appendNoteTo(doc, label, c, lines) {
+  const text = String(c.text == null ? '' : c.text).replace(/\s+$/, '');
+  if (!text.trim()) refuse('A note needs some text.');
+  F.appendNote(doc, text);
+  const first = text.trim().split(/\r?\n/)[0];
+  lines.push(`${label} note+: ${first.length > 80 ? first.slice(0, 79) + '…' : first}`);
+}
+
+function editNotes(doc, label, c, lines) {
+  if (c.find !== undefined && c.find !== null) {
+    if (typeof c.find !== 'string' || !c.find.trim()) refuse('Say which text of the notes to change.');
+    const find = F.toEol(c.find, doc.eol);
+    const replace = F.toEol(c.replace == null ? '' : String(c.replace), doc.eol);
+    const notes = doc.notes || '';
+    const at = notes.indexOf(find);
+    if (at < 0) refuse(`The notes of ${label} do not contain "${c.find}"; copy the text exactly as show prints it.`);
+    if (notes.indexOf(find, at + 1) >= 0) refuse(`"${c.find}" appears more than once in the notes of ${label}; quote more of the text around it.`);
+    if (F.setNotes(doc, notes.slice(0, at) + replace + notes.slice(at + find.length))) {
+      const short = (t) => (t.length > 40 ? t.slice(0, 39) + '…' : t);
+      lines.push(`${label} notes: ${short(c.find.trim())} → ${replace.trim() ? short(String(c.replace).trim()) : 'removed'}`);
+    }
+    return;
+  }
+  if (typeof c.text !== 'string') refuse('Replacing the notes needs the whole text.');
+  if (c.expect !== undefined && c.expect !== null) {
+    if (typeof c.expect !== 'string') refuse('"expect" must be the notes text the editor started from.');
+    if (sameNotes(c.expect) !== sameNotes(doc.notes)) {
+      refuse(`The notes of ${label} were changed by someone else; nothing was saved.`, { code: 'notes-changed', notes: F.toEol(doc.notes, '\n') });
+    }
+  }
+  if (F.setNotes(doc, F.toEol(c.text, doc.eol))) lines.push(`${label} notes updated`);
+}
+
+// ---- people ----
+
+const personName = (p) => F.getValue(p.doc, 'name');
+const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
+const personFile = (w, name) => [...w.people.values()].find((p) => sameName(personName(p), name)) || null;
+const noPerson = (name) => `There is no person ${name} on the team; add them with "person new: ${name}".`;
+
+// The folder a new person gets: the name as a slug, with -2, -3 ... on a clash. `reserve` is kept.
+function freeFolder(w, name) {
+  const base = /[\p{L}\p{N}]/u.test(name) ? F.slug(name) : 'person';
+  const taken = new Set([F.RESERVE, ...[...w.people.keys()].map((f) => f.toLowerCase())]);
+  let folder = base;
+  for (let n = 2; taken.has(folder) || current(w, personRel(folder)) != null; n++) folder = `${base}-${n}`;
+  return folder;
+}
+
+function createPerson(w, name, folder, lines) {
+  const rel = personRel(folder);
+  w.people.set(folder, { folder, rel, doc: F.parsePersonDoc(F.newPersonText({ name, created: w.today })), isNew: true });
+  lines.push(`person+: ${name}`);
+}
+
+// A name a change writes to a mission: `reserve/<name>` (the reserve person is created in this
+// group when it is missing) or a person of the team who has not left. Returns the name to write.
+// `until` is for names on a period: its end date ('' while open); a person who left cannot be named on
+// a period that runs past their left date.
+function writtenName(w, raw, lines, until) {
+  const name = oneLine(raw, 'A name');
+  if (!name) refuse('Give the name of the person.');
+  const r = F.reserveName(name);
+  if (r) {
+    if (!r.name) refuse(`"${name}" needs the real name after it, written like reserve/Yossi.`);
+    const bad = r.name.match(/[,()|:/+&]/);
+    if (bad) refuse(`"${r.name}" cannot be a name: it contains "${bad[0]}".`);
+    if (!personFile(w, F.RESERVE)) createPerson(w, F.RESERVE, F.RESERVE, lines);
+    return `${F.RESERVE}/${r.name}`;
+  }
+  const p = personFile(w, name);
+  if (!p) refuse(noPerson(name));
+  const left = F.getValue(p.doc, 'left');
+  if (until === undefined) {
+    if (left && left < w.today) refuse(`${personName(p)} left the team on ${left}, so they cannot be put on a mission.`);
+  } else if (left && (!until || until > left)) {
+    refuse(`${personName(p)} left the team on ${left}, so they cannot be named on a work period that runs past it.`);
+  }
+  return personName(p);
+}
+
+function needPerson(w, raw, { reserveOk = false } = {}) {
+  const name = oneLine(raw, 'A name');
+  if (!name) refuse('Say which person, for example Dana.');
+  const p = personFile(w, name);
+  if (!p) {
+    if (sameName(name, F.RESERVE)) refuse(reserveOk ? 'There is no reserve person yet; it is created the first time a mission names reserve/<name>.' : `The reserve person cannot have absences, plans, goals, events or a left date; it stands for people from outside the team.`);
+    refuse(noPerson(name));
+  }
+  if (!reserveOk && sameName(personName(p), F.RESERVE)) refuse('The reserve person cannot have absences, plans, goals, events or a left date; it stands for people from outside the team.');
+  return p;
+}
+
+const norm = (v) => (v == null ? '' : String(v).trim());
+const pick = (f, key, old) => (f[key] !== undefined ? norm(f[key]) : old ? old[key] : '');
+
+// The repeated lines of a person: how to read, check, write and describe one.
+const ENTRY_KINDS = {
+  away: {
+    parse: F.parseAway, format: F.formatAway,
+    label: (a) => F.formatAway({ ...a, reason: '' }) + (a.reason ? ` (${a.reason})` : ''),
+    make(f, old) {
+      const from = needDate(pick(f, 'from', old), 'The start of the absence');
+      const to = pick(f, 'to', old);
+      if (to) { needDate(to, 'The end of the absence'); if (to < from) refuse(`The absence ${from}..${to} ends before it starts.`); }
+      return { from, to, reason: f.reason !== undefined ? oneLine(f.reason, 'The reason') : old ? old.reason : '' };
+    },
+  },
+  next: {
+    parse: F.parseNext, format: F.formatNext,
+    label: (n) => n.id + (n.from ? ` (from ${n.from})` : ''),
+    make(f, old, w) {
+      const id = needId(f.id !== undefined ? f.id : old && old.id);
+      const m = w.missions.get(id);
+      if (!m) refuse(`There is no mission ${id}.`);
+      if (statusOf(m) === 'done') refuse(`${id} is done; a plan needs an open mission.`);
+      const from = pick(f, 'from', old);
+      if (from) needDate(from, 'The planned start');
+      return { id, from };
+    },
+  },
+  goal: {
+    parse: F.parseGoal, format: F.formatGoal,
+    label: (g) => g.text + (g.by ? ` (by ${g.by})` : ''),
+    make(f, old) {
+      const text = oneLine(f.text !== undefined ? f.text : old && old.text, 'The goal');
+      if (!text) refuse('A goal needs some text.');
+      if (text.includes('|')) refuse('A goal cannot contain "|"; it separates the text from the date.');
+      const by = pick(f, 'by', old);
+      if (by) needDate(by, 'The goal date');
+      return { text, by };
+    },
+  },
+  event: {
+    parse: F.parseEvent, format: F.formatEvent,
+    label: (e) => F.formatEvent({ ...e, text: '' }).replace(/ \| $/, '') + ` (${e.text})`,
+    make(f, old) {
+      const from = needDate(pick(f, 'from', old), 'The start of the event');
+      let to = pick(f, 'to', old);
+      if (to) { needDate(to, 'The end of the event'); if (to < from) refuse(`The event ${from}..${to} ends before it starts.`); } else to = from;
+      const text = oneLine(f.text !== undefined ? f.text : old && old.text, 'The event text');
+      if (!text) refuse('An event needs some text, for example "Kubernetes course".');
+      return { from, to, text };
+    },
+  },
+};
+
+// A change to the work periods (`period`, with names) or the blocked ranges (`blocked`) of a mission.
+function rangeChange(w, c, lines, key) {
+  const isBlocked = key === 'blocked';
+  const m = need(w, c.id);
+  const given = ['add', 'set', 'remove'].filter((k) => c[k] !== undefined && c[k] !== null);
+  if (given.length !== 1) refuse(`A ${isBlocked ? 'blocked' : 'period'} change needs exactly one of add, set or remove.`);
+  const p = periodsOf(m, key);
+  const what = isBlocked ? 'blocked range' : 'work period';
+  const index = (raw) => {
+    const i = Number(raw);
+    if (!Number.isInteger(i) || i < 0 || i >= p.periods.length) refuse(`${m.id} has no ${what} number ${raw}; it has ${p.periods.length} (counted from 0).`);
+    return i;
+  };
+  const check = (from, to) => {
+    needDate(from, `The start of the ${isBlocked ? 'range' : 'period'}`);
+    if (to) { needDate(to, `The end of the ${isBlocked ? 'range' : 'period'}`); if (to < from) refuse(`The ${isBlocked ? 'range' : 'period'} ${from}..${to} ends before it starts.`); }
+    return { from, to };
+  };
+  const norm = (v) => (v == null ? '' : String(v).trim());
+  const fmt = (x) => (isBlocked ? F.formatBlocked([x]) : F.formatPeriod(x));
+  // `check` reports an open range on a mission that is not in the matching status, so it is never written.
+  const notOpen = (np) => {
+    if (np.to) return;
+    if (isBlocked) { if (statusOf(m) !== 'blocked') refuse(`${m.id} is not blocked, so its blocked range needs an end date; set it to blocked first to leave one open.`); }
+    else if (statusOf(m) !== 'working') refuse(`${m.id} is not being worked on, so its work period needs an end date; set it to working first to leave one open.`);
+  };
+  // The names a period change writes: an array, null for unknown, or undefined for "leave as it is".
+  const namesOf = (raw, to, old) => {
+    if (isBlocked || raw === undefined) return undefined;
+    if (raw === null) return null;
+    const list = (Array.isArray(raw) ? raw : F.parsePeople(raw)).map((n) => oneLine(n, 'A name')).filter(Boolean);
+    if (list.some((n) => n.includes(','))) refuse('A name cannot contain a comma.');
+    const kept = (old && old.people) || [];
+    return list.map((n) => (kept.some((k) => k.toLowerCase() === n.toLowerCase()) ? kept.find((k) => k.toLowerCase() === n.toLowerCase()) : writtenName(w, n, lines, to)));
+  };
+  if (given[0] === 'add') {
+    const np = check(norm(c.add.from), norm(c.add.to));
+    notOpen(np);
+    const people = namesOf(c.add.people, np.to, null);
+    if (!isBlocked) np.people = people === undefined ? null : people;
+    p.periods.push(np);
+    if (!np.to && p.periods.filter((x) => !x.to).length > 1) refuse(`${m.id} already has an open ${what}; close it first.`);
+    lines.push(`${m.id} ${isBlocked ? 'blocked range' : 'work period'} added ${fmt(np)}`);
+  } else if (given[0] === 'set') {
+    const i = index(c.set.index);
+    const old = p.periods[i];
+    const np = check(c.set.from !== undefined ? norm(c.set.from) : old.from, c.set.to !== undefined ? norm(c.set.to) : old.to);
+    const people = namesOf(c.set.people, np.to, old);
+    if (!isBlocked) np.people = people === undefined ? old.people : people;
+    if (np.from === old.from && np.to === old.to && (isBlocked || sameNames(np.people, old.people))) return;
+    notOpen(np);
+    p.periods[i] = np;
+    if (p.periods.filter((x) => !x.to).length > 1) refuse(`${m.id} already has an open ${what}; close it first.`);
+    if (!isBlocked && np.from === old.from && np.to === old.to) lines.push(`${m.id} work period ${i} people: ${showNames(old.people).replace(/ \+ /g, ', ')} → ${showNames(np.people).replace(/ \+ /g, ', ')}`);
+    else lines.push(`${m.id} ${isBlocked ? 'blocked' : 'work period'}: ${fmt(old)} → ${fmt(np)}`);
+  } else {
+    const i = index(asIndex(c.remove));
+    lines.push(`${m.id} ${isBlocked ? 'blocked range' : 'work period'} removed ${fmt(p.periods[i])}`);
+    p.periods.splice(i, 1);
+  }
+  p.write();
+}
+
+// Someone joined or left a mission: its open work period carries the new names. It splits (yesterday /
+// today) unless it started today or later, when its names change in place.
+function splitOpenPeriod(w, m, people, who, added, lines) {
+  const p = periodsOf(m);
+  const i = p.periods.findIndex((x) => !x.to);
+  if (i < 0) return;
+  const open = p.periods[i];
+  let names;
+  if (open.people == null) names = namesOrUnknown(people);
+  else if (added) names = open.people.some((n) => n.toLowerCase() === who.toLowerCase()) ? open.people : [...open.people, who];
+  else names = namesOrUnknown(open.people.filter((n) => n.toLowerCase() !== who.toLowerCase()));
+  if (sameNames(names, open.people)) return;
+  if (open.from >= w.today) {
+    open.people = names;
+    lines.push(`${m.id} work period ${open.from}.. names: ${showNames(names)}`);
+  } else {
+    open.to = F.addDays(w.today, -1);
+    p.periods.splice(i + 1, 0, { from: w.today, to: '', people: names });
+    lines.push(`${m.id} work period ${open.from}.. split: ${showNames(names)}`);
+  }
+  p.write();
 }
 
 const ops = {
@@ -234,95 +521,35 @@ const ops = {
     if (name.includes(',')) refuse(`"${name}" has a comma; add one person at a time.`);
     const people = F.parsePeople(F.getValue(m.doc, 'people'));
     const i = people.findIndex((p) => p.toLowerCase() === name.toLowerCase());
+    let who;
     if (hasAdd) {
       if (i >= 0) return;
-      people.push(name);
-      lines.push(`${m.id} who+: ${name}`);
+      const written = writtenName(w, name, lines);
+      people.push(written);
+      lines.push(`${m.id} who+: ${written}`);
+      who = written;
     } else {
       if (i < 0) refuse(`${name} is not on ${m.id}.`);
       lines.push(`${m.id} who-: ${people[i]}`);
-      people.splice(i, 1);
+      who = people.splice(i, 1)[0];
     }
     F.setValue(m.doc, 'people', F.formatPeople(people));
+    splitOpenPeriod(w, m, people, who, hasAdd, lines);
+    if (hasAdd) { const pf = personFile(w, who); if (pf) dropNext(w, m.id, 'now on it', lines, pf); }
   },
 
   note(w, c, lines) {
     const m = need(w, c.id);
-    const text = String(c.text == null ? '' : c.text).replace(/\s+$/, '');
-    if (!text.trim()) refuse('A note needs some text.');
-    F.appendNote(m.doc, text);
-    const first = text.trim().split(/\r?\n/)[0];
-    lines.push(`${m.id} note+: ${first.length > 80 ? first.slice(0, 79) + '…' : first}`);
+    appendNoteTo(m.doc, m.id, c, lines);
   },
 
   notes(w, c, lines) {
     const m = need(w, c.id);
-    if (c.find !== undefined && c.find !== null) {
-      if (typeof c.find !== 'string' || !c.find.trim()) refuse('Say which text of the notes to change.');
-      const find = F.toEol(c.find, m.doc.eol);
-      const replace = F.toEol(c.replace == null ? '' : String(c.replace), m.doc.eol);
-      const notes = m.doc.notes || '';
-      const at = notes.indexOf(find);
-      if (at < 0) refuse(`The notes of ${m.id} do not contain "${c.find}"; copy the text exactly as show prints it.`);
-      if (notes.indexOf(find, at + 1) >= 0) refuse(`"${c.find}" appears more than once in the notes of ${m.id}; quote more of the text around it.`);
-      if (F.setNotes(m.doc, notes.slice(0, at) + replace + notes.slice(at + find.length))) {
-        const short = (t) => (t.length > 40 ? t.slice(0, 39) + '…' : t);
-        lines.push(`${m.id} notes: ${short(c.find.trim())} → ${replace.trim() ? short(String(c.replace).trim()) : 'removed'}`);
-      }
-      return;
-    }
-    if (typeof c.text !== 'string') refuse('Replacing the notes needs the whole text.');
-    if (c.expect !== undefined && c.expect !== null) {
-      if (typeof c.expect !== 'string') refuse('"expect" must be the notes text the editor started from.');
-      if (sameNotes(c.expect) !== sameNotes(m.doc.notes)) {
-        refuse(`The notes of ${m.id} were changed by someone else; nothing was saved.`, { code: 'notes-changed', notes: F.toEol(m.doc.notes, '\n') });
-      }
-    }
-    if (F.setNotes(m.doc, F.toEol(c.text, m.doc.eol))) lines.push(`${m.id} notes updated`);
+    editNotes(m.doc, m.id, c, lines);
   },
 
-  period(w, c, lines) {
-    const m = need(w, c.id);
-    const given = ['add', 'set', 'remove'].filter((k) => c[k] !== undefined && c[k] !== null);
-    if (given.length !== 1) refuse('A period change needs exactly one of add, set or remove.');
-    const p = periodsOf(m);
-    const index = (raw) => {
-      const i = Number(raw);
-      if (!Number.isInteger(i) || i < 0 || i >= p.periods.length) refuse(`${m.id} has no work period number ${raw}; it has ${p.periods.length} (counted from 0).`);
-      return i;
-    };
-    const check = (from, to) => {
-      needDate(from, 'The start of the period');
-      if (to) { needDate(to, 'The end of the period'); if (to < from) refuse(`The period ${from}..${to} ends before it starts.`); }
-      return { from, to };
-    };
-    const norm = (v) => (v == null ? '' : String(v).trim());
-    // `check` reports an open period on a mission that is not being worked on, so it is never written.
-    const notOpen = (np) => {
-      if (!np.to && statusOf(m) !== 'working') refuse(`${m.id} is not being worked on, so its work period needs an end date; set it to working first to leave one open.`);
-    };
-    if (given[0] === 'add') {
-      const np = check(norm(c.add.from), norm(c.add.to));
-      notOpen(np);
-      p.periods.push(np);
-      if (!np.to && p.periods.filter((x) => !x.to).length > 1) refuse(`${m.id} already has an open work period; close it first.`);
-      lines.push(`${m.id} work period added ${F.formatPeriod(np)}`);
-    } else if (given[0] === 'set') {
-      const i = index(c.set.index);
-      const old = p.periods[i];
-      const np = check(c.set.from !== undefined ? norm(c.set.from) : old.from, c.set.to !== undefined ? norm(c.set.to) : old.to);
-      if (np.from === old.from && np.to === old.to) return;
-      notOpen(np);
-      p.periods[i] = np;
-      if (p.periods.filter((x) => !x.to).length > 1) refuse(`${m.id} already has an open work period; close it first.`);
-      lines.push(`${m.id} work period: ${F.formatPeriod(old)} → ${F.formatPeriod(np)}`);
-    } else {
-      const i = index(asIndex(c.remove));
-      lines.push(`${m.id} work period removed ${F.formatPeriod(p.periods[i])}`);
-      p.periods.splice(i, 1);
-    }
-    p.write();
-  },
+  period(w, c, lines) { rangeChange(w, c, lines, 'periods'); },
+  blocked(w, c, lines) { rangeChange(w, c, lines, 'blocked'); },
 
   link(w, c, lines) {
     const m = need(w, c.id);
@@ -406,20 +633,132 @@ const ops = {
     const due = c.due ? fieldValue('due', c.due, id) : '';
     const people = (Array.isArray(c.people) ? c.people : F.parsePeople(c.people)).map((p) => oneLine(p, 'A name')).filter(Boolean);
     if (people.some((p) => p.includes(','))) refuse('A name cannot contain a comma.');
+    const written = people.map((p) => writtenName(w, p, lines));
     const text = F.newMissionText({
-      title, status, length, people, due,
+      title, status, length, people: written, due,
       waiting: oneLine(c.waiting, 'Waiting on'),
       partners: oneLine(c.partners, 'Partners'),
-      periods: status === 'working' ? [{ from: w.today, to: '' }] : [],
       created: w.today,
       notes: c.notes ? F.toEol(String(c.notes), '\n') : '',
     });
     const rel = missionRel(id);
-    w.missions.set(id, { id, rel, doc: F.parseDoc(text), isNew: true });
+    const m = { id, rel, doc: F.parseDoc(text), isNew: true };
+    w.missions.set(id, m);
     if (status !== 'done') w.order.push(id);
     w.created.push(id);
     lines.push(`${id} new: ${title}`);
-    if (status === 'working') lines.push(`${id} work started ${w.today}`);
+    statusPeriods(w, m, 'start', status, lines);
+  },
+
+  'person-new'(w, c, lines) {
+    const name = oneLine(c.name, 'A name');
+    const bad = F.nameProblem(name);
+    if (bad) refuse(bad);
+    if (personFile(w, name)) refuse(`There is already a person ${personName(personFile(w, name))} on the team.`);
+    createPerson(w, name, freeFolder(w, name), lines);
+  },
+
+  'person-set'(w, c, lines) {
+    const p = needPerson(w, c.name);
+    const field = String(c.field == null ? '' : c.field).trim().toLowerCase();
+    if (field !== 'left') refuse(`"${c.field}" cannot be set; use left.`);
+    const s = oneLine(c.value, 'The left date');
+    const value = !s || NONE.test(s) ? '' : needDate(s, 'The left date');
+    const now = F.getValue(p.doc, 'left');
+    if (c.expect !== undefined && c.expect !== null) {
+      const e = oneLine(c.expect, 'The left date');
+      const exp = !e || NONE.test(e) ? '' : e;
+      if (exp !== now) refuse(`${personName(p)} left is ${show('left', now)} now, not ${show('left', exp)}; nothing was changed.`);
+    }
+    if (value === now) return;
+    lines.push(`${personName(p)} left: ${show('left', now)} → ${show('left', value)}`);
+    F.setValue(p.doc, 'left', value);
+  },
+
+  'person-rename'(w, c, lines) {
+    const p = needPerson(w, c.name);
+    const old = personName(p);
+    const to = oneLine(c.to, 'The new name');
+    const bad = F.nameProblem(to);
+    if (bad) refuse(bad);
+    const other = personFile(w, to);
+    if (other && other !== p) refuse(`There is already a person ${personName(other)} on the team.`);
+    if (to === old) return;
+    const swap = (n) => (sameName(n, old) ? to : n);
+    let used = 0;
+    for (const m of w.missions.values()) {
+      let touched = false;
+      const people = missionPeople(m);
+      if (people.some((n) => sameName(n, old))) {
+        F.setValue(m.doc, 'people', F.formatPeople(people.map(swap)));
+        touched = true;
+      }
+      const pp = periodsOf(m);
+      let changed = false;
+      for (const x of pp.periods) {
+        if (x.people && x.people.some((n) => sameName(n, old))) { x.people = x.people.map(swap); changed = true; }
+      }
+      if (changed) { pp.write(); touched = true; }
+      if (touched) used++;
+    }
+    F.setValue(p.doc, 'name', to);
+    lines.push(`${old} name: ${old} → ${to}${used ? ` (on ${used} mission${used === 1 ? '' : 's'})` : ''}`);
+  },
+
+  'person-entry'(w, c, lines) {
+    const p = needPerson(w, c.name);
+    const name = personName(p);
+    const kind = String(c.kind == null ? '' : c.kind).trim().toLowerCase();
+    const k = ENTRY_KINDS[kind];
+    if (!k) refuse('A person entry needs a kind: away, next, goal or event.');
+    const given = ['add', 'set', 'remove'].filter((x) => c[x] !== undefined && c[x] !== null);
+    if (given.length !== 1) refuse('A person entry needs exactly one of add, set or remove.');
+    const values = F.getValues(p.doc, kind);
+    const items = values.map(k.parse);
+    const index = (raw) => {
+      const i = typeof raw === 'string' && !/^\s*\d+\s*$/.test(raw) ? NaN : Number(raw);
+      if (!Number.isInteger(i) || i < 0 || i >= values.length) refuse(`${name} has no ${kind} number ${raw}; it has ${values.length} (counted from 0).`);
+      return i;
+    };
+    const clash = (item, except) => {
+      if (kind === 'next' && items.some((x, i) => x && i !== except && x.id === item.id)) refuse(`${name} already has ${item.id} planned; remove it first or set its date.`);
+    };
+    if (given[0] === 'add') {
+      if (!c.add || typeof c.add !== 'object') refuse(`Adding a ${kind} line needs its fields.`);
+      const item = k.make(c.add, null, w);
+      clash(item, -1);
+      F.addValue(p.doc, kind, k.format(item));
+      lines.push(`${name} ${kind}+: ${k.label(item)}`);
+    } else if (given[0] === 'set') {
+      if (!c.set || typeof c.set !== 'object') refuse(`Changing a ${kind} line needs its index and the new fields.`);
+      const i = index(c.set.index);
+      if (!items[i]) refuse(`${name} ${kind} number ${i} cannot be read; fix it by hand first.`);
+      const item = k.make(c.set, items[i], w);
+      if (k.format(item) === k.format(items[i])) return;
+      clash(item, i);
+      F.setNthValue(p.doc, kind, i, k.format(item));
+      lines.push(`${name} ${kind}: ${k.label(items[i])} → ${k.label(item)}`);
+    } else {
+      let which = asIndex(c.remove);
+      let i;
+      const id = kind === 'next' && typeof which === 'string' ? F.normalizeId(which) : null;
+      if (id) {
+        i = items.findIndex((x) => x && x.id === id);
+        if (i < 0) refuse(`${name} has no plan for ${id}.`);
+      } else i = index(which);
+      lines.push(`${name} ${kind}-: ${items[i] ? k.label(items[i]) : values[i]}`);
+      F.removeValue(p.doc, kind, i);
+    }
+  },
+
+  'person-note'(w, c, lines) {
+    const p = needPerson(w, c.name, { reserveOk: true });
+    appendNoteTo(p.doc, personName(p), c, lines);
+  },
+
+  'person-notes'(w, c, lines) {
+    const p = needPerson(w, c.name, { reserveOk: true });
+    editNotes(p.doc, personName(p), c, lines);
   },
 };
 
@@ -454,13 +793,21 @@ export function applyToSnapshot(snapshot, changes, { today } = {}) {
       }
       note(m.rel, after);
     }
+    for (const p of w.people.values()) {
+      const after = F.serializeDoc(p.doc);
+      if (after !== w.files[p.rel] && p.doc.hasHeader && !p.doc.closed && !p.isNew) {
+        refuse(`The header of ${personName(p)} has no closing --- line; fix ${p.rel} by hand first.`);
+      }
+      note(p.rel, after);
+    }
     for (const rel of Object.keys(w.out)) note(rel, w.out[rel]);
     if (w.order.join() !== w.orderBefore.join()) note('order.txt', F.serializeOrder(w.order, w.orderEol));
 
     const files = { ...snapshot.files };
     for (const [rel, { after }] of Object.entries(writes)) { if (after == null) delete files[rel]; else files[rel] = after; }
     const folders = [...new Set([...snapshot.folders, ...w.created])];
-    const next = { ...snapshot, files, folders, maxNumber: w.maxNumber };
+    const peopleFolders = [...w.people.keys()].filter((f) => files[personRel(f)] != null);
+    const next = { ...snapshot, files, folders, peopleFolders, maxNumber: w.maxNumber };
     return { ok: true, lines: Object.keys(writes).length ? lines : [], writes, created: w.created, snapshot: next };
   } catch (e) {
     if (e instanceof ChangeError) return { ok: false, error: e.message, ...(e.code ? { code: e.code, notes: e.notes } : {}) };
@@ -507,6 +854,85 @@ function positionPhrase(rest) {
   return null;
 }
 
+// A person line is recognised by its shape: the person's words, a person keyword, an optional
+// index or add/remove/edit/replace, then ":". The name is looked up when the group is applied.
+// Returns null when the line is not a person line.
+const PERSON_LINE = /^([^:|,()/+&]+?)\s+(away|next|goal|event|notes?|left|rename)(\+)?(?:\s+(add|remove|edit|replace|#?\d+))?\s*:\s*([\s\S]*)$/i;
+
+function parsePersonLine(full) {
+  let m = /^person\s+new\s*:\s*(.+?)[\s.,;]*$/i.exec(full);
+  if (m) return ok([{ type: 'person-new', name: m[1].trim() }]);
+  m = PERSON_LINE.exec(full);
+  if (!m) return null;
+  const name = m[1].trim();
+  if (ID_IN_TEXT.test(name)) return null; // "M-006 note: …" is a mission line
+  const kw = m[2].toLowerCase(), sub = m[4] ? m[4].toLowerCase().replace('#', '') : '';
+  const body = m[5];
+  const trim = (t) => t.replace(/[\s,;]+$/, '');
+  const split = (t) => { const i = t.indexOf('|'); return i < 0 ? [t.trim(), null] : [t.slice(0, i).trim(), t.slice(i + 1).trim()]; };
+  const isIndex = /^\d+$/.test(sub);
+  const bad = (example) => fail(`Write it as: ${name} ${example}`);
+  const entry = (kind, extra) => ok([{ type: 'person-entry', name, kind, ...extra }]);
+  if (kw === 'rename') {
+    if (sub) return null;
+    const to = trim(body).trim();
+    if (!to) return bad('rename: Dana Levi');
+    return ok([{ type: 'person-rename', name, to }]);
+  }
+  if (kw === 'left') {
+    if (sub) return null;
+    return ok([{ type: 'person-set', name, field: 'left', value: noneToEmpty(body.replace(/[\s.,;]+$/, '')) }]);
+  }
+  if (kw === 'note' || kw === 'notes') {
+    if (!sub) {
+      if (!body.trim()) return fail('A note needs some text.');
+      return ok([{ type: 'person-note', name, text: body.trim() }]);
+    }
+    if (sub === 'replace') return ok([{ type: 'person-notes', name, text: body.trim() + '\n' }]);
+    if (sub === 'edit') {
+      const at = body.indexOf(' => ');
+      const find = at < 0 ? (/\s=>$/.test(body) ? body.replace(/\s=>$/, '') : null) : body.slice(0, at);
+      if (find == null || !find.trim()) return bad('note edit: old text => new text (nothing after => deletes the old text).');
+      return ok([{ type: 'person-notes', name, find: find.trim(), replace: at < 0 ? '' : body.slice(at + 4).trim() }]);
+    }
+    return null;
+  }
+  if (sub === 'edit' || sub === 'replace') return null;
+  if (sub === 'remove') {
+    const v = body.replace(/^#/, '').replace(/[\s.,;]+$/, '');
+    if (!v) return bad(`${kw} remove: 0 (the number counts from 0).`);
+    return entry(kw, { remove: /^\d+$/.test(v) ? Number(v) : v });
+  }
+  const at = isIndex ? { index: Number(sub) } : null;
+  const wrap = (fields) => (at ? { set: { ...at, ...fields } } : { add: fields });
+  const range = (t) => {
+    const r = /^(\S+?)\s*\.\.\s*(\S*)$/.exec(t);
+    if (r) return { from: r[1], to: r[2], open: true };
+    return /^\S+$/.test(t) ? { from: t, to: t } : null;
+  };
+  if (kw === 'away') {
+    const [rt, reason] = split(trim(body));
+    const r = range(rt);
+    if (!r) return bad('away: 2026-12-20..2027-01-03 | vacation (leave out the end date when the return is not known).');
+    return entry('away', wrap({ from: r.from, to: r.to, ...(reason !== null ? { reason } : {}) }));
+  }
+  if (kw === 'event') {
+    const [rt, text] = split(trim(body));
+    const r = range(rt);
+    if (!r || (r.open && !r.to) || (!text && !at)) return bad('event: 2026-12-14..2026-12-16 | Kubernetes course');
+    return entry('event', wrap({ from: r.from, to: r.to, ...(text ? { text } : {}) }));
+  }
+  if (kw === 'next') {
+    const [idText, from] = split(trim(body));
+    const id = F.normalizeId(idText);
+    if (!id) return bad('next: M-012 | 2027-01-04 (the date is optional).');
+    return entry('next', wrap({ id, ...(from !== null ? { from } : {}) }));
+  }
+  const [text, by] = split(body.trim());
+  if (!text && !at) return bad('goal: Run a design review | 2027-03-31 (the date is optional).');
+  return entry('goal', wrap({ ...(text ? { text } : {}), ...(by !== null ? { by } : {}) }));
+}
+
 // Parse one change line. Returns { ok: true, changes: [...] } or { ok: false, error }.
 // With a state, ids that do not exist are refused here already.
 export function parseChangeLine(text, state) {
@@ -514,6 +940,9 @@ export function parseChangeLine(text, state) {
   const full = String(text == null ? '' : text).trim();
   const raw = full.replace(/[\s.,;]+$/, '');
   if (!raw) return fail('Type a change first. ' + EXAMPLES);
+
+  const personLine = parsePersonLine(full);
+  if (personLine) return personLine;
 
   let m = /^new(?:\s+(short|medium|long))?\s*:\s*(.+)$/i.exec(full);
   if (m) return ok([{ type: 'new', title: m[2].trim(), ...(m[1] ? { length: m[1].toLowerCase() } : {}) }]);
@@ -539,15 +968,41 @@ export function parseChangeLine(text, state) {
   }
   const periodText = restFull.replace(/[\s,;]+$/, '');
   const range = (s) => { const r = /^(\S+?)\s*\.\.\s*(\S*)$/.exec(s.trim()); return r ? { from: r[1], to: r[2] } : null; };
+  // A range with optional names in parentheses: `2026-11-10..2026-11-11 (Dana, Noa)`; `()` means nobody.
+  const namedRange = (s) => {
+    const r = /^(\S+?)\s*\.\.\s*([^\s(]*)\s*(?:\(([^()]*)\))?$/.exec(s.trim());
+    if (!r) return null;
+    return { from: r[1], to: r[2], ...(r[3] !== undefined ? { people: splitNames(r[3]) } : {}) };
+  };
+  const peopleList = (t) => {
+    const v = t.trim().replace(/[.;]+$/, '');
+    if (/^(unknown|\?|who\?)$/i.test(v)) return null;
+    if (v === '()' || /^(nobody|none)$/i.test(v)) return [];
+    return splitNames(v);
+  };
   const badRange = () => fail(`Write the period as from..to, for example: ${id} period add: 2026-11-10..2026-11-18 (leave out the end while the work goes on).`);
   if ((m = /^(?:periods?\s+add|add\s+(?:a\s+)?(?:work\s+)?period)\s*:?\s*(.+)$/i.exec(periodText))) {
-    const r = range(m[1]);
+    const r = namedRange(m[1]);
     return r ? ok([{ type: 'period', id, add: r }]) : badRange();
   }
   if ((m = /^(?:periods?\s+remove|remove\s+(?:the\s+)?(?:work\s+)?period)\s*:?\s*#?(\d+)$/i.exec(rest))) return ok([{ type: 'period', id, remove: Number(m[1]) }]);
+  if ((m = /^periods?\s*#?(\d+)\s+(?:people|who|names)\s*:\s*(.*)$/i.exec(periodText))) {
+    if (!m[2].trim()) return fail(`Say who worked in it, for example: ${id} period ${m[1]} people: Dana, me (or "unknown").`);
+    return ok([{ type: 'period', id, set: { index: Number(m[1]), people: peopleList(m[2]) } }]);
+  }
   if ((m = /^periods?\s*#?(\d+)\s*:\s*(.+)$/i.exec(periodText))) {
-    const r = range(m[2]);
+    const r = namedRange(m[2]);
     return r ? ok([{ type: 'period', id, set: { index: Number(m[1]), ...r } }]) : badRange();
+  }
+  const badBlocked = () => fail(`Write the blocked range as from..to, for example: ${id} blocked add: 2026-11-16..2026-11-24 (leave out the end while it is still blocked).`);
+  if ((m = /^blocked\s+add\s*:?\s*(.+)$/i.exec(periodText))) {
+    const r = range(m[1]);
+    return r ? ok([{ type: 'blocked', id, add: r }]) : badBlocked();
+  }
+  if ((m = /^blocked\s+remove\s*:?\s*#?(\d+)$/i.exec(rest))) return ok([{ type: 'blocked', id, remove: Number(m[1]) }]);
+  if ((m = /^blocked\s*#?(\d+)\s*:\s*(.+)$/i.exec(periodText))) {
+    const r = range(m[2]);
+    return r ? ok([{ type: 'blocked', id, set: { index: Number(m[1]), ...r } }]) : badBlocked();
   }
   if ((m = /^(?:mails?\s+remove|remove\s+(?:the\s+)?mail)\s*:?\s*(.+)$/i.exec(rest))) return ok([{ type: 'mail', id, remove: m[1].trim() }]);
   if ((m = /^(?:mails?(?:\s+add)?|add\s+(?:a\s+)?mail)\s*:\s*([\s\S]+)$/i.exec(restFull))) {

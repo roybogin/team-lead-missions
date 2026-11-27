@@ -18,7 +18,7 @@ export const STATUS_KEYS = STATUSES.map((s) => s.key);
 export const LENGTH_KEYS = LENGTHS.map((l) => l.key);
 
 // Header keys the program knows, in the order new lines are placed.
-export const KNOWN_KEYS = ['title', 'status', 'length', 'people', 'waiting', 'due', 'partners', 'periods', 'created', 'link'];
+export const KNOWN_KEYS = ['title', 'status', 'length', 'people', 'waiting', 'due', 'partners', 'periods', 'blocked', 'created', 'link'];
 
 const squash = (s) => String(s == null ? '' : s).trim().toLowerCase().replace(/\s+/g, ' ');
 
@@ -131,14 +131,15 @@ export const getValues = (doc, key) => doc.lines.filter((x) => x.key === key).ma
 
 function insertLine(doc, key, value) {
   ensureHeader(doc);
-  const rank = KNOWN_KEYS.indexOf(key);
+  const known = doc.known || KNOWN_KEYS;
+  const rank = known.indexOf(key);
   let at = doc.lines.length;
   const lastSame = doc.lines.map((l) => l.key).lastIndexOf(key);
   if (lastSame >= 0) at = lastSame + 1;
   else if (rank >= 0) {
     let lastBefore = -1, firstAfter = -1;
     doc.lines.forEach((l, i) => {
-      const r = KNOWN_KEYS.indexOf(l.key);
+      const r = known.indexOf(l.key);
       if (r < 0) return;
       if (r <= rank) lastBefore = i;
       else if (firstAfter < 0) firstAfter = i;
@@ -164,6 +165,15 @@ export function setValue(doc, key, value) {
   return true;
 }
 export const addValue = (doc, key, value) => insertLine(doc, key, value);
+
+// Replace the value of the n-th (0-based) line with this key.
+export function setNthValue(doc, key, n, value) {
+  let seen = -1;
+  const i = doc.lines.findIndex((x) => x.key === key && ++seen === n);
+  if (i < 0) return false;
+  doc.lines[i] = { ...doc.lines[i], value, raw: null };
+  return true;
+}
 
 // Remove the n-th (0-based) line with this key.
 export function removeValue(doc, key, n) {
@@ -195,18 +205,45 @@ export function appendNote(doc, text) {
 export const parsePeople = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
 export const formatPeople = (people) => people.join(', ');
 
-// Returns { periods: [{from, to}], bad: [pieces that could not be read] }. An open range has to ''.
+// Split at commas that are not inside parentheses, trimmed, empty pieces dropped.
+export function splitOutsideParens(v) {
+  const out = [];
+  let depth = 0, cur = '';
+  for (const ch of String(v || '')) {
+    if (ch === '(') depth++;
+    else if (ch === ')' && depth > 0) depth--;
+    if (ch === ',' && depth === 0) { out.push(cur); cur = ''; } else cur += ch;
+  }
+  out.push(cur);
+  return out.map((s) => s.trim()).filter(Boolean);
+}
+
+// Returns { periods: [{from, to, people}], bad: [pieces that could not be read] }. An open range has to ''.
+// `people` is null when the piece has no parentheses (unknown), [] for `()` (nobody), else the names.
 export function parsePeriods(v) {
   const periods = [], bad = [];
-  for (const piece of String(v || '').split(',').map((s) => s.trim()).filter(Boolean)) {
-    const m = /^(\d{4}-\d{2}-\d{2})\s*\.\.\s*(\d{4}-\d{2}-\d{2})?$/.exec(piece);
-    if (m && isDate(m[1]) && (!m[2] || isDate(m[2]))) periods.push({ from: m[1], to: m[2] || '' });
-    else bad.push(piece);
+  for (const piece of splitOutsideParens(v)) {
+    const m = /^(\d{4}-\d{2}-\d{2})\s*\.\.\s*(\d{4}-\d{2}-\d{2})?\s*(?:\(([^()]*)\))?$/.exec(piece);
+    if (m && isDate(m[1]) && (!m[2] || isDate(m[2]))) {
+      periods.push({ from: m[1], to: m[2] || '', people: m[3] === undefined ? null : parsePeople(m[3]) });
+    } else bad.push(piece);
   }
   return { periods, bad };
 }
-export const formatPeriod = (p) => p.from + '..' + (p.to || '');
+export const formatPeriod = (p) => p.from + '..' + (p.to || '') + (p.people ? ' (' + formatPeople(p.people) + ')' : '');
 export const formatPeriods = (periods) => periods.map(formatPeriod).join(', ');
+
+// The blocked ranges: the same format without names. A piece with names is bad.
+export function parseBlocked(v) {
+  const { periods, bad } = parsePeriods(v);
+  const ranges = [];
+  for (const p of periods) {
+    if (p.people === null) ranges.push({ from: p.from, to: p.to });
+    else bad.push(formatPeriod(p));
+  }
+  return { periods: ranges, bad };
+}
+export const formatBlocked = (ranges) => ranges.map((r) => r.from + '..' + (r.to || '')).join(', ');
 
 export function parseLink(v) {
   const s = String(v || '');
@@ -236,6 +273,7 @@ export function missionFromDoc(id, doc) {
     due: getValue(doc, 'due'),
     partners: getValue(doc, 'partners'),
     periods: parsePeriods(getValue(doc, 'periods')).periods,
+    blocked: parseBlocked(getValue(doc, 'blocked')).periods,
     links: getValues(doc, 'link').map(parseLink),
     created: getValue(doc, 'created'),
     notes: doc.notes,
@@ -253,6 +291,7 @@ export function newMissionText(f) {
     'due:' + (f.due ? ' ' + f.due : ''),
     'partners:' + (f.partners ? ' ' + f.partners : ''),
     'periods:' + (f.periods && f.periods.length ? ' ' + formatPeriods(f.periods) : ''),
+    ...(f.blocked && f.blocked.length ? ['blocked: ' + formatBlocked(f.blocked)] : []),
     'created: ' + f.created,
     '---',
   ];
@@ -289,7 +328,166 @@ export function missionProblems(doc) {
   const status = missionStatus(doc);
   if (status === 'working' && !open.length) out.push('it is being worked on but has no open work period.');
   if (status !== 'working' && open.length) out.push('it has an open work period but is not being worked on.');
+  const blocked = parseBlocked(getValue(doc, 'blocked'));
+  for (const b of blocked.bad) out.push(`the blocked range "${b}" is not "YYYY-MM-DD..YYYY-MM-DD" with real dates and no names.`);
+  for (const p of blocked.periods) if (p.to && p.to < p.from) out.push(`the blocked range ${p.from}..${p.to} ends before it starts.`);
+  const openBlocked = blocked.periods.filter((p) => !p.to);
+  if (openBlocked.length > 1) out.push('it has more than one open blocked range.');
+  if (status === 'blocked' && !openBlocked.length) out.push('it is blocked but has no open blocked range.');
+  if (status !== 'blocked' && openBlocked.length) out.push('it has an open blocked range but is not blocked.');
   getValues(doc, 'link').forEach((v, i) => { if (!parseLink(v).target) out.push(`link ${i + 1} has no target.`); });
+  return out;
+}
+
+// ---- people ----
+
+// Header keys of person.md, in the order new lines are placed.
+export const PERSON_KEYS = ['name', 'away', 'next', 'goal', 'event', 'left', 'created'];
+export const PERSON_KEYWORDS = ['away', 'next', 'goal', 'event', 'note', 'notes', 'left', 'rename', 'person'];
+export const RESERVE = 'reserve';
+// Sunday to Thursday (0 = Sunday). The one place that says which days are workdays.
+export const WORK_DAYS = [0, 1, 2, 3, 4];
+const REPEATED = ['away', 'next', 'goal', 'event'];
+const BAD_NAME_CHARS = /[,()|:/+&]/;
+
+export function parsePersonDoc(text) {
+  const doc = parseDoc(text);
+  doc.known = PERSON_KEYS;
+  return doc;
+}
+
+const dayNumber = (d) => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) / 86400000;
+export const addDays = (d, n) => new Date((dayNumber(d) + n) * 86400000).toISOString().slice(0, 10);
+export const isWorkday = (d) => WORK_DAYS.includes(new Date(dayNumber(d) * 86400000).getUTCDay());
+// Workdays from `from` to `to`, both included.
+export function workdaysBetween(from, to) {
+  let n = 0;
+  for (let d = from; d <= to; d = addDays(d, 1)) if (isWorkday(d)) n++;
+  return n;
+}
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export const shortDate = (d) => `${+d.slice(8, 10)} ${MONTHS[+d.slice(5, 7) - 1]}`;
+
+// A sentence saying why a person's name is not allowed, or '' when it is. `reserve` itself is
+// not allowed for a team member: it is kept for the shared outsider person.
+export function nameProblem(name) {
+  const n = String(name == null ? '' : name).trim();
+  if (!n) return 'A person needs a name.';
+  if (/[\r\n]/.test(n)) return 'A name must fit on one line.';
+  const bad = n.match(BAD_NAME_CHARS);
+  if (bad) return `"${n}" cannot be a name: it contains "${bad[0]}".`;
+  const words = n.toLowerCase().split(/\s+/);
+  if (words.includes('and')) return `"${n}" cannot be a name: it contains the word "and".`;
+  const kw = words.find((w) => PERSON_KEYWORDS.includes(w));
+  if (kw) return `"${n}" cannot be a name: "${kw}" is a word the change lines use.`;
+  if (normalizeId(n)) return `"${n}" looks like a mission id, so it cannot be a name.`;
+  if (n.toLowerCase() === RESERVE) return `"${RESERVE}" is kept for people from outside the team; write them as ${RESERVE}/Yossi on a mission.`;
+  return '';
+}
+
+// reserve/<name>: { name } with the free text after the slash, or null when this is not one.
+// `reserve` alone and `reserve/` give { name: '' }.
+export function reserveName(text) {
+  const m = /^\s*reserve\s*(?:\/(.*))?$/i.exec(String(text == null ? '' : text));
+  if (!m) return null;
+  return { name: (m[1] || '').trim() };
+}
+
+const sep = (s) => { const i = s.indexOf('|'); return i < 0 ? [s.trim(), null] : [s.slice(0, i).trim(), s.slice(i + 1).trim()]; };
+
+// `2026-12-01..2026-12-03`, `2026-12-01..` (open) or `2026-12-01` (one day); null when unreadable.
+function readRange(s, openEnd) {
+  const m = /^(\d{4}-\d{2}-\d{2})(?:\s*(\.\.)\s*(\d{4}-\d{2}-\d{2})?)?$/.exec(s);
+  if (!m || !isDate(m[1]) || (m[3] && !isDate(m[3]))) return null;
+  if (!m[2]) return { from: m[1], to: m[1] };
+  if (!m[3] && !openEnd) return null;
+  return { from: m[1], to: m[3] || '' };
+}
+const writeRange = (r) => (r.to === r.from ? r.from : r.from + '..' + r.to);
+
+export function parseAway(v) {
+  const [range, reason] = sep(String(v || ''));
+  const r = readRange(range, true);
+  return r ? { ...r, reason: reason || '' } : null;
+}
+export const formatAway = (a) => writeRange(a) + (a.reason ? ' | ' + a.reason : '');
+
+export function parseNext(v) {
+  const [idText, from] = sep(String(v || ''));
+  const id = normalizeId(idText);
+  if (!id || (from != null && from !== '' && !isDate(from))) return null;
+  return { id, from: from || '' };
+}
+export const formatNext = (n) => n.id + (n.from ? ' | ' + n.from : '');
+
+export function parseGoal(v) {
+  const [text, by] = sep(String(v || ''));
+  if (!text || (by != null && by !== '' && !isDate(by))) return null;
+  return { text, by: by || '' };
+}
+export const formatGoal = (g) => g.text + (g.by ? ' | ' + g.by : '');
+
+export function parseEvent(v) {
+  const [range, text] = sep(String(v || ''));
+  const r = readRange(range, false);
+  return r && text ? { ...r, text } : null;
+}
+export const formatEvent = (e) => writeRange(e) + ' | ' + e.text;
+
+const PERSON_PARSERS = { away: parseAway, next: parseNext, goal: parseGoal, event: parseEvent };
+
+// The public shape of one person. Lines that cannot be read are left out (personProblems reports them).
+export function personFromDoc(folder, doc) {
+  const list = (key) => getValues(doc, key).map(PERSON_PARSERS[key]).filter(Boolean);
+  return {
+    name: getValue(doc, 'name'),
+    folder,
+    away: list('away'),
+    next: list('next'),
+    goals: list('goal'),
+    events: list('event'),
+    left: getValue(doc, 'left'),
+    created: getValue(doc, 'created'),
+    notes: doc.notes,
+  };
+}
+
+export function newPersonText({ name, created, notes }) {
+  return ['---', 'name: ' + name, 'created: ' + created, '---'].join('\n') + '\n' + (notes || '');
+}
+
+// Problems in one person file, as sentences without the file name.
+export function personProblems(doc) {
+  const out = [];
+  if (!doc.hasHeader) return ['it does not start with a --- header line.'];
+  if (!doc.closed) out.push('its header has no closing --- line.');
+  const seen = new Set();
+  for (const l of doc.lines) {
+    if (l.key == null) { if (l.raw.trim()) out.push(`the header line "${l.raw.trim()}" is not "key: value".`); continue; }
+    if (!REPEATED.includes(l.key) && PERSON_KEYS.includes(l.key)) {
+      if (seen.has(l.key)) out.push(`the key "${l.key}" appears more than once; only the first counts.`);
+      seen.add(l.key);
+    }
+  }
+  const name = getValue(doc, 'name');
+  const isReserve = name.toLowerCase() === RESERVE;
+  if (!name) out.push('it has no name.');
+  else if (!isReserve) { const p = nameProblem(name); if (p) out.push(p); }
+  const left = getValue(doc, 'left');
+  if (left && !isDate(left)) out.push(`left "${left}" is not a real date (YYYY-MM-DD).`);
+  const created = getValue(doc, 'created');
+  if (created && !isDate(created)) out.push(`created "${created}" is not a real date (YYYY-MM-DD).`);
+  const sayings = { away: 'an absence "YYYY-MM-DD..YYYY-MM-DD | reason"', next: 'a plan "M-012 | YYYY-MM-DD"', goal: 'a goal "text | YYYY-MM-DD"', event: 'an event "YYYY-MM-DD..YYYY-MM-DD | text"' };
+  for (const key of REPEATED) {
+    for (const v of getValues(doc, key)) {
+      const item = PERSON_PARSERS[key](v);
+      if (!item) out.push(`the ${key} line "${v}" is not ${sayings[key]} with real dates.`);
+      else if (key === 'away' && item.to && item.to < item.from) out.push(`the absence ${writeRange(item)} ends before it starts.`);
+      else if (key === 'event' && item.to < item.from) out.push(`the event ${writeRange(item)} ends before it starts.`);
+      if (isReserve && item) out.push(`the reserve person cannot have ${key} lines.`);
+    }
+  }
+  if (isReserve && left) out.push('the reserve person cannot have a left date.');
   return out;
 }
 

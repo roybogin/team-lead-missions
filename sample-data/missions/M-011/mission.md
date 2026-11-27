@@ -6,6 +6,6 @@ people: Yael
 waiting:
 due:
 partners:
-periods: 2026-11-20..
+periods: 2026-11-20.. (Yael)
 created: 2026-11-19
 ---

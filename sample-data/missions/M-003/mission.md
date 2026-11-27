@@ -6,7 +6,8 @@ people: me
 waiting: Dana in Legal
 due: 2026-12-15
 partners: Legal, Finance
-periods: 2026-11-10..2026-11-18
+periods: 2026-11-10..2026-11-18 (me)
+blocked: 2026-11-19..
 created: 2026-11-09
 link: Last year's submission | https://intranet.example/audit/2025
 link: Mission folder | \\share\missions\M-003

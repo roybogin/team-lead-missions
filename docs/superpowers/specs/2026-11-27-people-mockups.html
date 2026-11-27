@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>People graph mockups</title>
+<style>
+:root {
+  --ink: var(--foreground, #1b2430); --soft: var(--muted-foreground, #5f6b7a); --line: var(--border, #d6dbe3);
+  --panel: var(--card, #ffffff); --wash: var(--secondary, #e9ecf1);
+  --blocked: var(--destructive, #c94435); --today: var(--destructive, #c94435); --absent: var(--muted-foreground, #9aa3af);
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0; color: var(--ink); font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; font-size: 14px; line-height: 1.4; }
+main { max-width: 1240px; margin: 0 auto; }
+h1 { display: none; }
+.lead { color: var(--soft); margin: 0 0 22px; max-width: 760px; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+section h2 { font-size: 17px; margin: 0 0 2px; }
+section h2 span { display: inline-block; background: var(--ink); color: var(--panel); border-radius: 4px; padding: 0 7px; margin-right: 8px; font-size: 14px; }
+.what { color: var(--soft); margin: 0 0 6px; font-size: 13px; max-width: 900px; }
+.good { font-size: 13px; margin: 8px 0 0; }
+.good b { font-weight: 600; }
+.scroll { overflow-x: auto; }
+svg { display: block; font-family: inherit; }
+svg text { fill: var(--ink); font-size: 11px; }
+svg .soft { fill: var(--soft); }
+svg .grid { stroke: var(--line); stroke-width: 1; }
+svg .today { stroke: var(--today); stroke-width: 1.5; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--soft); margin: 6px 0 8px; }
+.legend i { display: inline-block; width: 18px; height: 10px; border-radius: 2px; vertical-align: -1px; margin-right: 5px; }
+.warn { display: inline-block; background: color-mix(in srgb, var(--blocked) 14%, transparent); color: var(--blocked); border-radius: 4px; padding: 1px 7px; font-size: 12px; margin: 2px 6px 2px 0; }
+.list { columns: 2; font-size: 13px; margin: 10px 0 0; padding-left: 18px; }
+.list li { break-inside: avoid; }
+.list .soft { color: var(--soft); }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 18px; }
+@media (max-width: 800px) { .cols { grid-template-columns: 1fr; } .list { columns: 1; } }
+.card { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font-size: 13px; }
+.card h3 { margin: 0 0 4px; font-size: 14px; }
+.card p { margin: 2px 0; }
+.card .soft { color: var(--soft); }
+</style>
+</head>
+<body>
+<main>
+<h1>People graph: four mockups</h1>
+<p class="lead">Chosen: A as the main graph, B as its own view, C as the person page; D was dropped. Invented team: me, Dana, Noa, Amir, Yael. The sample covers June 2026 to January 2027. The real graph would cover the last year plus the next two months. The red line is today (27 Nov). Everything right of it comes from absences and plans. Hover any bar for its details.</p>
+<div id="out"></div>
+</main>
+<script>
+const D = (s) => new Date(s + 'T00:00:00Z').getTime();
+const DAY = 86400000;
+const START = D('2026-06-01'), END = D('2027-01-31'), TODAY = D('2026-11-27');
+const PEOPLE = ['me', 'Dana', 'Noa', 'Amir', 'Yael'];
+const PAL = ['#2f6fde', '#178a55', '#b57a08', '#8e44ad', '#0e8a9a', '#c2185b', '#5d6d7e', '#d35400', '#3949ab'];
+const M = [
+  { id: 'M-009', t: 'Mobile sync design review', p: [['2026-06-01','2026-06-26',['Noa']],['2026-06-29','2026-07-24',['Noa','Yael']],['2026-08-03','2026-08-14',['Yael']],['2026-11-17',null,['Noa','Yael']]] },
+  { id: 'M-001', t: 'Nightly reports to new DB', p: [['2026-09-01','2026-09-19',['Amir']],['2026-10-20','2026-10-31',['Amir','Dana']],['2026-11-02',null,['Amir']]] },
+  { id: 'M-008', t: 'Replace logging library', p: [['2026-06-15','2026-07-10',['Dana']],['2026-08-17','2026-09-04',['Dana','Amir']],['2026-11-03','2026-11-07',['Dana']]] },
+  { id: 'M-003', t: 'Audit questionnaire', p: [['2026-11-10','2026-11-11',['Dana']],['2026-11-12','2026-11-15',['Dana','me']],['2026-11-16','2026-11-18',['me']]], blocked: '2026-11-19', who: ['me','Dana'] },
+  { id: 'M-005', t: 'Onboard the new hire', p: [['2026-11-20',null,['me','Yael']]] },
+  { id: 'M-007', t: 'Vendor API proposal', p: [['2026-10-12','2026-10-23',['me']]], blocked: '2026-10-24' },
+  { id: 'M-002', t: 'Build server certificates', p: [['2026-07-06','2026-07-17',['Amir']]] },
+  { id: 'M-013', t: 'Outage incident report', p: [['2026-11-04','2026-11-06',['Yael']]] },
+  { id: 'M-010', t: 'Split billing module', p: [], plan: ['Noa', '2027-01-04'] },
+  { id: 'M-006', t: 'Capacity plan next quarter', p: [], plan: ['me', '2026-12-07'] },
+];
+M.forEach((m, i) => m.c = PAL[i % PAL.length]);
+const ABS = [
+  ['me','2026-08-10','2026-08-21','vacation'], ['Noa','2026-10-05','2026-10-30','reserve duty'], ['Amir','2026-09-14','2026-09-15','sick'],
+  ['Dana','2026-11-26','2026-11-29','vacation'], ['Yael','2026-12-20','2027-01-03','vacation'], ['Noa','2026-12-28','2026-12-31','vacation'],
+];
+const EVENTS = [['Dana','2026-12-14','2026-12-16','course: Kubernetes'], ['Amir','2027-01-31','2027-01-31','contract ends']];
+const end = (s) => s ? D(s) : TODAY;
+const fmt = (t) => new Date(t).toISOString().slice(5, 10).replace('-', '/');
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function axis(x, top, h, W) {
+  let s = '';
+  for (let t = START; t <= END; t += DAY) {
+    const d = new Date(t);
+    if (d.getUTCDate() === 1) {
+      s += `<line class="grid" x1="${x(t)}" x2="${x(t)}" y1="${top - 14}" y2="${top + h}"/>`;
+      s += `<text class="soft" x="${x(t) + 3}" y="${top - 4}">${d.toLocaleString('en', { month: 'short', timeZone: 'UTC' })}${d.getUTCMonth() === 0 ? ' 27' : ''}</text>`;
+    }
+  }
+  s += `<rect x="${x(TODAY)}" y="${top}" width="${W - x(TODAY)}" height="${h}" fill="var(--wash)" opacity=".55"/>`;
+  s += `<line class="today" x1="${x(TODAY)}" x2="${x(TODAY)}" y1="${top - 14}" y2="${top + h}"/>`;
+  return s;
+}
+const hatch = `<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="var(--wash)"/><line x1="0" y1="0" x2="0" y2="6" stroke="var(--absent)" stroke-width="2.4"/></pattern></defs>`;
+
+// A: team timeline, one row per person, sub-lanes for parallel missions
+function viewA() {
+  const L = 70, W = 1180, x = (t) => L + (t - START) / (END - START) * (W - L - 10);
+  let y = 30, body = '';
+  for (const who of PEOPLE) {
+    const bars = [];
+    for (const m of M) for (const [f, t, ns] of m.p) if (ns.includes(who)) bars.push({ m, f: D(f), t: end(t), open: !t });
+    for (const m of M) if (m.plan && m.plan[0] === who) bars.push({ m, f: D(m.plan[1]), t: D(m.plan[1]) + 25 * DAY, plan: true });
+    bars.sort((a, b) => a.f - b.f);
+    const lanes = [];
+    for (const b of bars) { let k = lanes.findIndex((e) => e < b.f); if (k < 0) { k = lanes.length; lanes.push(0); } lanes[k] = b.t + 2 * DAY; b.k = k; }
+    const n = Math.max(1, lanes.length), rh = n * 16 + 10;
+    body += `<line class="grid" x1="0" x2="${W}" y1="${y + rh}" y2="${y + rh}"/><text x="4" y="${y + rh / 2 + 4}" font-weight="600">${who}</text>`;
+    for (const [p, f, t, r] of ABS) if (p === who) body += `<rect x="${x(D(f))}" y="${y + 3}" width="${Math.max(3, x(D(t) + DAY) - x(D(f)))}" height="${rh - 6}" fill="url(#hatch)" rx="2"><title>${who}: ${r} ${fmt(D(f))}–${fmt(D(t))}</title></rect>`;
+    for (const [p, f, t, r] of EVENTS) if (p === who) body += `<g><rect x="${x(D(f)) - 1}" y="${y + 1}" width="${Math.max(4, x(D(t) + DAY) - x(D(f)))}" height="${rh - 2}" fill="none" stroke="var(--ink)" stroke-dasharray="2 2"/><text x="${x(D(f)) + 6}" y="${y + rh - 3}" class="soft" font-size="10">★ ${r}</text><title>${who}: ${r}</title></g>`;
+    for (const b of bars) {
+      const by = y + 5 + b.k * 16, w = Math.max(3, x(b.t + DAY) - x(b.f));
+      body += b.plan
+        ? `<g><rect x="${x(b.f)}" y="${by}" width="${w}" height="13" rx="3" fill="none" stroke="${b.m.c}" stroke-width="1.5" stroke-dasharray="4 3"/><text x="${x(b.f) + 4}" y="${by + 10}" font-size="10">${b.m.id} planned</text><title>Planned: give ${b.m.id} ${b.m.t} to ${who}</title></g>`
+        : `<g><rect x="${x(b.f)}" y="${by}" width="${w}" height="13" rx="3" fill="${b.m.c}"/>${w > 44 ? `<text x="${x(b.f) + 4}" y="${by + 10}" font-size="10" style="fill:#fff">${b.m.id}</text>` : ''}<title>${b.m.id} ${b.m.t}: ${fmt(b.f)}–${b.open ? 'now' : fmt(b.t)}</title></g>`;
+    }
+    y += rh;
+  }
+  return `<svg width="${W}" height="${y + 6}">${hatch}${axis(x, 30, y - 30, W)}${body}</svg>`;
+}
+
+// B: mission timeline, one row per mission, thickness = people, idle marked
+function viewB() {
+  const L = 210, W = 1180, x = (t) => L + (t - START) / (END - START) * (W - L - 10), RH = 34;
+  let y = 30, body = '';
+  for (const m of M) {
+    const mid = y + RH / 2;
+    body += `<line class="grid" x1="0" x2="${W}" y1="${y + RH}" y2="${y + RH}"/><text x="4" y="${mid + 4}"><tspan font-weight="600">${m.id}</tspan> ${esc(m.t)}</text>`;
+    const ps = m.p.map(([f, t, ns]) => ({ f: D(f), t: end(t), ns, open: !t }));
+    for (let i = 1; i < ps.length; i++) {
+      const g0 = ps[i - 1].t + DAY, g1 = ps[i].f;
+      if (g1 - g0 > 2 * DAY) body += `<g><line x1="${x(g0)}" x2="${x(g1)}" y1="${mid}" y2="${mid}" stroke="var(--soft)" stroke-dasharray="1 3" stroke-width="1.5"/><text class="soft" font-size="10" x="${(x(g0) + x(g1)) / 2 - 16}" y="${mid - 5}">idle ${Math.round((g1 - g0) / DAY)}d</text></g>`;
+    }
+    if (m.blocked) {
+      const b0 = D(m.blocked);
+      body += `<g><line x1="${x(b0)}" x2="${x(TODAY)}" y1="${mid}" y2="${mid}" stroke="var(--blocked)" stroke-dasharray="4 3" stroke-width="1.5"/><text font-size="10" x="${x(b0) + 4}" y="${mid - 5}" style="fill:var(--blocked)">blocked</text></g>`;
+    }
+    for (const p of ps) {
+      const h = 5 + p.ns.length * 7, w = Math.max(3, x(p.t + DAY) - x(p.f));
+      body += `<g><rect x="${x(p.f)}" y="${mid - h / 2}" width="${w}" height="${h}" rx="2" fill="${m.c}"/>${w > 48 ? `<text x="${x(p.f) + 3}" y="${mid + 3.5}" font-size="10" style="fill:#fff">${p.ns.join(', ')}</text>` : ''}<title>${m.id}: ${fmt(p.f)}–${p.open ? 'now' : fmt(p.t)} · ${p.ns.join(', ')}</title></g>`;
+    }
+    if (m.plan) body += `<g><rect x="${x(D(m.plan[1]))}" y="${mid - 6}" width="${x(D(m.plan[1]) + 25 * DAY) - x(D(m.plan[1]))}" height="12" rx="2" fill="none" stroke="${m.c}" stroke-dasharray="4 3" stroke-width="1.5"/><text x="${x(D(m.plan[1])) + 4}" y="${mid + 3.5}" font-size="10">plan: ${m.plan[0]}</text></g>`;
+    // away people on open missions
+    y += RH;
+  }
+  return `<svg width="${W}" height="${y + 6}">${axis(x, 30, y - 30, W)}${body}</svg>`;
+}
+
+// C: person page (Dana)
+function viewC() {
+  const who = 'Dana', L = 90, W = 880, x = (t) => L + (t - START) / (END - START) * (W - L - 10);
+  let body = '', y = 30;
+  const lane = (label, h) => { body += `<line class="grid" x1="0" x2="${W}" y1="${y + h}" y2="${y + h}"/><text x="4" y="${y + h / 2 + 4}" font-weight="600">${label}</text>`; const top = y; y += h; return top; };
+  const mine = M.filter((m) => m.p.some((p) => p[2].includes(who)));
+  let t0 = lane('Missions', mine.length * 18 + 8);
+  mine.forEach((m, i) => {
+    for (const [f, t, ns] of m.p) if (ns.includes(who)) {
+      const w = Math.max(3, x(end(t) + DAY) - x(D(f)));
+      body += `<g><rect x="${x(D(f))}" y="${t0 + 5 + i * 18}" width="${w}" height="13" rx="3" fill="${m.c}"/><title>${m.id} ${m.t}: ${fmt(D(f))}–${t ? fmt(D(t)) : 'now'} · with ${ns.filter((n) => n !== who).join(', ') || 'nobody'}</title></g>`;
+    }
+    const last = Math.max(...m.p.filter((p) => p[2].includes(who)).map((p) => end(p[1])));
+    body += `<text x="${x(last + DAY) + 4}" y="${t0 + 15 + i * 18}" font-size="10" class="soft">${m.id}</text>`;
+  });
+  t0 = lane('Absences', 26);
+  for (const [p, f, t, r] of ABS) if (p === who) body += `<g><rect x="${x(D(f))}" y="${t0 + 5}" width="${x(D(t) + DAY) - x(D(f))}" height="16" fill="url(#hatch)" rx="2"/><text x="${x(D(t) + DAY) + 4}" y="${t0 + 17}" font-size="10">${r}</text></g>`;
+  t0 = lane('Plans', 26);
+  for (const [p, f, t, r] of EVENTS) if (p === who) body += `<g><rect x="${x(D(f))}" y="${t0 + 5}" width="${x(D(t) + DAY) - x(D(f))}" height="16" rx="2" fill="none" stroke="var(--ink)" stroke-dasharray="2 2"/><text x="${x(D(t) + DAY) + 4}" y="${t0 + 17}" font-size="10">★ ${r}</text></g>`;
+  const svg = `<svg width="${W}" height="${y + 6}">${hatch}${axis(x, 30, y - 30, W)}${body}</svg>`;
+  return `<div class="cols"><div class="scroll">${svg}
+    <ol class="list"><li>M-003 Audit questionnaire <span class="soft">· Nov 2026 · 6 days, with me</span></li><li>M-001 Nightly reports <span class="soft">· Oct 2026 · 12 days, with Amir</span></li><li>M-008 Logging library <span class="soft">· Jun–Nov 2026 · 3 stretches, 49 days</span></li><li>M-021 Migrate wiki <span class="soft">· Feb 2025</span></li><li>M-017 Hiring loop for QA <span class="soft">· Oct–Dec 2024</span></li><li>M-012 Backup restore drill <span class="soft">· Mar 2024</span></li></ol></div>
+    <div class="card"><h3>Dana</h3><p class="soft">Backend developer</p><p><b>Skills:</b> Postgres, Go, audits</p><p><b>Now:</b> out until Monday 30 Nov (vacation)</p><p><b>Next for her:</b> M-012 Budget request, after the course</p><p><b>Growth:</b> run a design review on her own by March</p><p><b>Notes:</b> prefers deep work in the mornings</p></div></div>`;
+}
+
+// D: people x weeks load grid
+function viewD() {
+  const weeks = []; for (let t = D('2026-06-01'); t <= END; t += 7 * DAY) weeks.push(t);
+  const L = 70, CW = 30, RH = 30, W = L + weeks.length * CW + 10;
+  let body = '', y = 34;
+  weeks.forEach((w, i) => {
+    const d = new Date(w);
+    if (d.getUTCDate() <= 7) body += `<text class="soft" x="${L + i * CW + 2}" y="14">${d.toLocaleString('en', { month: 'short', timeZone: 'UTC' })}</text>`;
+    body += `<text class="soft" font-size="9" x="${L + i * CW + 2}" y="28">${d.getUTCDate()}</text>`;
+  });
+  for (const who of PEOPLE) {
+    body += `<text x="4" y="${y + RH / 2 + 4}" font-weight="600">${who}</text>`;
+    weeks.forEach((w, i) => {
+      const we = w + 6 * DAY, ids = new Set();
+      for (const m of M) for (const [f, t, ns] of m.p) if (ns.includes(who) && D(f) <= we && end(t) >= w && w <= TODAY) ids.add(m.id);
+      const plans = M.filter((m) => m.plan && m.plan[0] === who && D(m.plan[1]) <= we && D(m.plan[1]) + 25 * DAY >= w).map((m) => m.id);
+      let away = 0; for (const [p, f, t] of ABS) if (p === who) for (let d = w; d < w + 5 * DAY; d += DAY) if (d >= D(f) && d <= D(t)) away++;
+      const ev = EVENTS.filter(([p, f, t]) => p === who && D(f) <= we && D(t) >= w).map((e) => e[3]);
+      const n = ids.size, cx = L + i * CW, fill = n === 0 ? 'var(--panel)' : `color-mix(in srgb, #2f6fde ${n === 1 ? 35 : n === 2 ? 65 : 95}%, var(--panel))`;
+      const tip = `${who}, week of ${fmt(w)}: ${n ? [...ids].join(', ') : 'no mission'}${plans.length ? ' · planned ' + plans.join(', ') : ''}${away ? ` · away ${away} of 5 days` : ''}${ev.length ? ' · ' + ev.join(', ') : ''}`;
+      body += `<g><rect x="${cx + 1}" y="${y + 1}" width="${CW - 2}" height="${RH - 2}" rx="3" fill="${away >= 3 ? 'url(#hatch)' : fill}" stroke="var(--line)"/>`;
+      if (n) body += `<text x="${cx + CW / 2 - 3}" y="${y + RH / 2 + 4}" style="fill:${n > 1 ? '#fff' : 'var(--ink)'}">${n}</text>`;
+      if (plans.length) body += `<rect x="${cx + 3}" y="${y + 3}" width="${CW - 6}" height="${RH - 6}" rx="2" fill="none" stroke="#2f6fde" stroke-dasharray="3 2"/>`;
+      if (ev.length) body += `<text x="${cx + CW - 11}" y="${y + 11}" font-size="10">★</text>`;
+      body += `<title>${tip}</title></g>`;
+    });
+    y += RH;
+  }
+  const tx = L + (TODAY - weeks[0]) / (7 * DAY) * CW;
+  body += `<line class="today" x1="${tx}" x2="${tx}" y1="18" y2="${y}"/>`;
+  return `<svg width="${W}" height="${y + 6}">${hatch}${body}</svg>`;
+}
+
+const legend = (items) => `<div class="legend">${items.join('')}</div>`;
+const sw = (style, label) => `<span><i style="${style}"></i>${label}</span>`;
+const HATCH = 'background: repeating-linear-gradient(45deg, var(--absent) 0 2px, var(--wash) 2px 6px)';
+document.getElementById('out').innerHTML = `
+<section><h2><span>A</span>Team timeline: one row per person</h2>
+<p class="what">Each bar is a stretch of work on one mission. Missions running side by side stack in the person's row. Hatched areas are absences, dashed outlines are planned missions, and ★ marks a dated event.</p>
+${legend([sw('background:#2f6fde', 'worked on a mission'), sw(HATCH, 'away'), sw('border:1.5px dashed #2f6fde', 'planned mission'), sw('border:1px dashed var(--ink)', '★ course, contract end')])}
+<div class="scroll">${viewA()}</div>
+<p class="good"><b>Answers:</b> who is free in December, who carries three things at once, and who has had no new mission for a while.</p></section>
+
+<section><h2><span>B</span>Mission timeline: one row per mission</h2>
+<p class="what">Bar thickness is the number of people. Names are written on the bar. Dotted gaps are idle stretches with their length, red dashes are blocked time, and dashed outlines are planned starts.</p>
+<span class="warn">M-009 · everyone on it is away 28–31 Dec (Noa, Yael)</span><span class="warn">M-003 · Dana out until Monday</span>
+<div class="scroll">${viewB()}</div>
+<p class="good"><b>Answers:</b> which missions stall, how long they sat idle, and which ones only ever had one person.</p></section>
+
+<section><h2><span>C</span>Person page: lanes for missions, absences and plans</h2>
+<p class="what">Opens from a name anywhere on the board. The top is the last year in detail (hover a bar to see who she worked with). Below it is the full history as a plain list, and her profile is on the right.</p>
+${viewC()}
+<p class="good"><b>Answers:</b> what Dana has done this year, what's coming up for her, and what to bring to a one-on-one.</p></section>
+
+<section><h2><span>D</span>People × weeks load grid</h2>
+<p class="what">Each cell is one person in one week. The number is how many missions they worked that week, and darker means more. Hatched cells are weeks away for 3 or more of 5 days. A dashed frame means a planned mission, ★ means an event. Hover a cell for the details.</p>
+<div class="scroll">${viewD()}</div>
+<p class="good"><b>Answers:</b> the most compact answer to "who has room and when". It shows less of each mission's story.</p></section>
+`;
+document.querySelectorAll('.scroll').forEach((s) => { s.scrollLeft = s.scrollWidth; });
+</script>
+</body>
+</html>

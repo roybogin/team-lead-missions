@@ -4,29 +4,38 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readState, applyChanges, undoLast, readLog, checkData, resolveDataDir } from './lib/store.mjs';
 import { backupIfDue } from './lib/backup.mjs';
+import { writePasswordFile, PASSWORD_LIMIT } from './lib/password.mjs';
 import { parseChangeLine } from './lib/changes.mjs';
-import { normalizeId, STATUS_KEYS, LENGTH_KEYS, statusLabel, lengthLabel, statusKey, lengthKey } from './lib/format.mjs';
+import { normalizeId, STATUS_KEYS, LENGTH_KEYS, statusLabel, lengthLabel, statusKey, lengthKey, localDate, shortDate } from './lib/format.mjs';
+import { personHistory, stateOn, awayReport, missionNotes, weekday } from './lib/history.mjs';
 
 const USAGE = `Mission board command line
 
   node app/missions.mjs [--data <dir>] list [--status <s>] [--length <l>] [--all]
   node app/missions.mjs [--data <dir>] show <id> [--json]
   node app/missions.mjs [--data <dir>] find <words> ...
+  node app/missions.mjs [--data <dir>] people
+  node app/missions.mjs [--data <dir>] person <name> [--json]
+  node app/missions.mjs [--data <dir>] away [--days <n>]
   node app/missions.mjs [--data <dir>] apply "<change line>" ["<change line>" ...] [--by <name>]
   node app/missions.mjs [--data <dir>] undo
   node app/missions.mjs [--data <dir>] log [-n <count>]
   node app/missions.mjs [--data <dir>] check
   node app/missions.mjs [--data <dir>] backup [--to <dir>] [--keep <n>]
+  node app/missions.mjs [--data <dir>] password
 
 Examples of change lines (all lines of one apply call are one change group):
   apply "M-013 above M-009"
   apply "M-008 status: blocked" "M-008 waiting on: Dana in Legal"
   apply "new: Clean the wiki" --by glm
   apply "M-003 attach: C:\\Users\\me\\Downloads\\Reply.msg" "M-003 note edit: end of next week => Monday"
+  apply "Noa away: 2026-12-20..2027-01-09 | reserve duty"
 
 AGENT-GUIDE.md lists every kind of change line.
 
 backup copies the whole data folder to <backups>/<YYYY-MM-DD>/ once a day (default: a folder named backups beside the data folder, keeping 14).
+
+password sets or resets the password the board asks for. It asks twice and shows nothing while you type. The other commands never ask for it.
 
 The data folder is --data, else the MISSIONS_DATA environment variable, else ./data.
 Statuses: ${STATUS_KEYS.join(', ')}. Lengths: ${LENGTH_KEYS.join(', ')}.`;
@@ -45,7 +54,7 @@ function die(msg) {
 function parseArgs(argv) {
   const opts = { all: false, json: false };
   const pos = [];
-  const valued = { '--data': 'data', '--by': 'by', '--status': 'status', '--length': 'length', '-n': 'n', '--to': 'to', '--keep': 'keep' };
+  const valued = { '--data': 'data', '--by': 'by', '--status': 'status', '--length': 'length', '-n': 'n', '--to': 'to', '--keep': 'keep', '--days': 'days' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--all') { opts.all = true; continue; }
@@ -61,6 +70,8 @@ function parseArgs(argv) {
   }
   return { opts, pos };
 }
+
+const todayDate = () => process.env.MISSIONS_TODAY || localDate(new Date());
 
 const cell = (s) => (s == null || s === '' ? '-' : String(s).replace(/\s+/g, ' '));
 
@@ -121,7 +132,12 @@ async function cmdShow(dataDir, pos, opts) {
   out(`partners: ${cell(m.partners)}`);
   out(`created:  ${cell(m.created)}`);
   out('periods:' + (m.periods.length ? '' : ' -'));
-  m.periods.forEach((p, i) => out(`  [${i}] ${p.from}..${p.to || ''}${p.to ? '' : ' (open)'}`));
+  m.periods.forEach((p, i) => out(`  [${i}] ${p.from}..${p.to || ''} (${p.people === null ? 'who?' : p.people.length ? p.people.join(', ') : 'nobody'})${p.to ? '' : ' (open)'}`));
+  out('blocked:' + (m.blocked.length ? '' : ' -'));
+  m.blocked.forEach((r, i) => out(`  [${i}] ${r.from}..${r.to || ''}${r.to ? '' : ' (open)'}`));
+  const lines = missionNotes(state, m.id, todayDate()).lines;
+  out('people notes:' + (lines.length ? '' : ' -'));
+  for (const l of lines) out('  ' + l);
   out('links:' + (m.links.length ? '' : ' -'));
   m.links.forEach((l, i) => out(`  [${i}] ${l.name} | ${l.target}`));
   out('mails:' + (m.mails.length ? '' : ' -'));
@@ -157,7 +173,7 @@ async function cmdFind(dataDir, pos) {
   const state = await readState(dataDir);
   const places = (m) => [
     ['title', m.title],
-    ['people', m.people.join(' ')],
+    ['people', m.people.join(' ') + ' ' + m.periods.flatMap((p) => p.people || []).join(' ')],
     ['waiting', m.waiting],
     ['partners', m.partners],
     ['links', m.links.map((l) => l.name + ' ' + l.target).join(' ')],
@@ -183,6 +199,75 @@ async function cmdFind(dataDir, pos) {
   const rows = found.slice(0, MAX_FOUND).map((x) => [x.rank < 0 ? '-' : String(x.rank + 1), x.m.id, x.m.status, x.m.title || '(no title)', `(${x.where.join(', ')})`]);
   for (const l of table(rows)) out(l);
   if (found.length > MAX_FOUND) out(`… and ${found.length - MAX_FOUND} more; add a word to narrow it.`);
+}
+
+async function cmdPeople(dataDir) {
+  const state = await readState(dataDir);
+  const today = todayDate();
+  if (!state.people.length) { out('There are no people yet; add one with: apply "person new: Dana".'); return; }
+  const rows = state.people.map((p) => {
+    const s = stateOn(state, p, today);
+    return [p.name, s.text, s.missions.length ? s.missions.join(', ') : '-'];
+  });
+  for (const l of table(rows)) out(l);
+}
+
+const awayText = (a) => `${a.from}..${a.to || ''}${a.reason ? ' | ' + a.reason : ''}`;
+const stretchText = (s) => `${s.from}..${s.to || ''}${s.who ? ' ' + s.who : ''}${s.coworkers.length ? ' with ' + s.coworkers.join(', ') : ''}: ${s.workdays} workday${s.workdays === 1 ? '' : 's'}${s.awayDays ? ` (${s.awayDays} away)` : ''}`;
+
+async function cmdPerson(dataDir, pos, opts) {
+  if (!pos.length) throw new UsageError('Give a person, for example: person Noa.');
+  const state = await readState(dataDir);
+  const today = todayDate();
+  const name = pos.join(' ');
+  const h = personHistory(state, name, today);
+  if (!h) throw new UsageError(`There is no person ${name} on the team.`);
+  if (opts.json) { out(JSON.stringify(h, null, 2)); return; }
+  out(`${h.name}  ${h.state.text}${h.left ? ' (left: ' + h.left + ')' : ''}`);
+  out('on now: ' + cell(h.state.missions.join(', ')));
+  for (const w of h.warnings) out('warning: ' + w);
+  if (!h.reserve) {
+    out('away:' + (h.away.length ? '' : ' -'));
+    h.away.forEach((a, i) => out(`  [${i}] ${awayText(a)}`));
+    out('plans:' + (h.plans.length || h.goals.length || h.events.length ? '' : ' -'));
+    for (const n of h.plans) out(`  ${n.text}  ${n.id} ${n.title}${n.overdue ? ' (date passed)' : ''}`);
+    for (const g of h.goals) out(`  goal: ${g.text}${g.by ? ' | ' + g.by : ''}`);
+    for (const e of h.events) out(`  event: ${e.from}${e.to !== e.from ? '..' + e.to : ''} | ${e.text}`);
+  } else {
+    out('outside people:' + (h.outsiders.length ? '' : ' -'));
+    for (const o of h.outsiders) out(`  ${o.name}: ${o.missions.join(', ')}`);
+  }
+  out('last 12 months:' + (h.recent.length ? '' : ' -'));
+  for (const g of h.recent) {
+    out(`  ${g.id}  ${g.title} (${g.status}): ${g.workdays} workday${g.workdays === 1 ? '' : 's'}`);
+    for (const s of g.stretches) out('    ' + stretchText(s));
+  }
+  out('all missions:' + (h.full.length ? '' : ' -'));
+  for (const f of h.full) out('  ' + f.text);
+  out('notes:');
+  out(h.notes == null || h.notes === '' ? '  -' : String(h.notes).replace(/\r\n?/g, '\n').replace(/\n+$/, ''));
+}
+
+async function cmdAway(dataDir, opts) {
+  let days = 14;
+  if (opts.days != null) {
+    days = Number(opts.days);
+    if (!Number.isInteger(days) || days < 1) throw new UsageError(`"${opts.days}" is not a number of days; use for example: away --days 30.`);
+  }
+  const state = await readState(dataDir);
+  const today = todayDate();
+  const r = awayReport(state, today, days);
+  out(`Away on ${today} (${weekday(today)}) and in the next ${days} days:`);
+  out('today:' + (r.now.length ? '' : ' nobody'));
+  for (const a of r.now) out(`  ${a.name}  ${awayText(a)}  ${a.text}`);
+  out('soon:' + (r.soon.length ? '' : ' nobody'));
+  for (const a of r.soon) out(`  ${a.name}  ${awayText(a)}  ${a.back ? 'back ' + weekday(a.back) + ' ' + shortDate(a.back) : 'back unknown'}`);
+  out('everyone away:' + (r.everyone.length ? '' : ' none'));
+  for (const w of r.everyone) out(`  ${w.id}  ${w.title}: ${w.text} (${w.people.join(', ')})`);
+  if (r.leavers.length) {
+    out('leaving:');
+    for (const l of r.leavers) out(`  ${l.text}`);
+  }
 }
 
 async function cmdApply(dataDir, pos, opts) {
@@ -238,9 +323,10 @@ async function cmdLog(dataDir, opts) {
 
 async function cmdCheck(dataDir) {
   const r = await checkData(dataDir);
-  if (r.ok) { out('OK: no problems found.'); return; }
+  if (r.ok) out('OK: no problems found.');
   for (const p of r.problems) process.stderr.write(p + '\n');
-  process.exitCode = 1;
+  for (const w of r.warnings || []) out('warning: ' + w);
+  if (!r.ok) process.exitCode = 1;
 }
 
 async function cmdBackup(dataDir, opts) {
@@ -255,11 +341,61 @@ async function cmdBackup(dataDir, opts) {
   out(`Backup made at ${r.made}` + (r.removed.length ? `, and ${r.removed.length} older backup${r.removed.length === 1 ? '' : 's'} removed.` : '.'));
 }
 
+// ---- password ----
+
+// Lines from a pipe, read once. On a terminal each line is typed with nothing shown.
+let pipedLines = null;
+async function pipedLine() {
+  if (!pipedLines) {
+    let text = '';
+    process.stdin.setEncoding('utf8');
+    for await (const chunk of process.stdin) text += chunk;
+    pipedLines = text.split(/\r?\n/);
+  }
+  const line = pipedLines.shift();
+  return line === undefined ? '' : line;
+}
+
+function typedLine(prompt) {
+  return new Promise((resolve, reject) => {
+    const stdin = process.stdin;
+    let text = '';
+    process.stderr.write(prompt);
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.setEncoding('utf8');
+    const finish = (fn) => { stdin.off('data', onData); stdin.setRawMode(false); stdin.pause(); process.stderr.write('\n'); fn(); };
+    const onData = (chunk) => {
+      for (const ch of chunk) {
+        if (ch === '\r' || ch === '\n') return finish(() => resolve(text));
+        if (ch === '\u0003') return finish(() => reject(new UsageError('Cancelled; the password was not changed.')));
+        if (ch === '\u007f' || ch === '\b') text = [...text].slice(0, -1).join('');
+        else if (ch >= ' ') text += ch;
+      }
+    };
+    stdin.on('data', onData);
+  });
+}
+
+async function cmdPassword(dataDir) {
+  let st = null;
+  try { st = await fs.stat(dataDir); } catch { /* reported below */ }
+  if (!st || !st.isDirectory()) throw new UsageError(`There is no data folder at ${dataDir}.`);
+  const ask = process.stdin.isTTY && typeof process.stdin.setRawMode === 'function' ? typedLine : pipedLine;
+  const first = await ask('New password: ');
+  const second = await ask('Type it again: ');
+  if (!first) throw new UsageError('The password cannot be empty; nothing was changed.');
+  if (first.length > PASSWORD_LIMIT) throw new UsageError(`The password is too long (the limit is ${PASSWORD_LIMIT} characters); nothing was changed.`);
+  if (first !== second) throw new UsageError('The two passwords differ; nothing was changed.');
+  await writePasswordFile(dataDir, first);
+  out('Password saved. The board asks for it when you open it; a board that is running accepts the new one at once.');
+}
+
 async function main(argv) {
   const { opts, pos } = parseArgs(argv);
   const cmd = pos.shift();
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') { out(USAGE); return; }
-  const known = ['list', 'show', 'find', 'apply', 'undo', 'log', 'check', 'backup'];
+  const known = ['list', 'show', 'find', 'apply', 'undo', 'log', 'check', 'backup', 'password', 'people', 'person', 'away'];
   if (!known.includes(cmd)) throw new UsageError(`"${cmd}" is not a command; use ${known.join(', ')} or help.`);
   const dataDir = resolveDataDir(opts.data);
   switch (cmd) {
@@ -271,6 +407,10 @@ async function main(argv) {
     case 'log': return cmdLog(dataDir, opts);
     case 'check': return cmdCheck(dataDir);
     case 'backup': return cmdBackup(dataDir, opts);
+    case 'password': return cmdPassword(dataDir);
+    case 'people': return cmdPeople(dataDir);
+    case 'person': return cmdPerson(dataDir, pos, opts);
+    case 'away': return cmdAway(dataDir, opts);
   }
 }
 

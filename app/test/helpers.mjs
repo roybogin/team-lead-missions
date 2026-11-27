@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after } from 'node:test';
+import { writePasswordFile } from '../lib/password.mjs';
 
 export const SAMPLE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'sample-data');
 export const TODAY = '2026-11-25';
@@ -17,6 +18,17 @@ export async function freshCopy() {
   made.push(dir);
   await fs.cp(SAMPLE, dir, { recursive: true });
   return dir;
+}
+
+// An invented password for the temporary copies; the tests log in with it for real.
+export const TEST_PASSWORD = 'sample pass 123';
+export const setTestPassword = (dir, password = TEST_PASSWORD) => writePasswordFile(dir, password);
+
+// Log in to a running server; returns the value for a Cookie header.
+export async function loginCookie(port, password = TEST_PASSWORD) {
+  const res = await fetch(`http://127.0.0.1:${port}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
+  if (res.status !== 200) throw new Error('test login failed with ' + res.status);
+  return res.headers.get('set-cookie').split(';')[0];
 }
 
 export const file = (dir, rel) => path.join(dir, ...rel.split('/'));

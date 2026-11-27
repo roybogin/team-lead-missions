@@ -4,13 +4,14 @@ You change missions for a team lead when they dictate changes. They talk normall
 
 ## The one rule
 
-Change missions only with `node app/missions.mjs apply`. Never edit, create, rename or delete anything inside the data folder yourself. Never touch `changes.jsonl`, `order.txt` or any `mission.md`. Never delete folders or missions. Do not run commands this file does not show.
+Change missions only with `node app/missions.mjs apply`. Never edit, create, rename or delete anything inside the data folder yourself. Never touch `changes.jsonl`, `order.txt`, `password.txt` or any `mission.md`. Never delete folders or missions. Do not run commands this file does not show.
 
 ## Setup
 
 - Run every command from the repository folder (the one that holds `start.cmd` and `app`).
 - Every command takes the data folder: `--data "DATA_FOLDER"`. Below, `DATA_FOLDER` stands for the real path. The usual path is `C:\Users\<name>\missions-data`. If you do not know it, ask the person once.
 - Put every change line in double quotes. Never use single quotes. Never put a double quote inside a line.
+- The board in the browser is locked with a password; the command line is not, and you never need the password. Never run the `password` command and never touch `password.txt`.
 - Pass `--by` with your own name (shown here as `glm`; use yours) on every `apply`. The log then shows who changed what.
 
 ## Step 1: find the mission
@@ -184,6 +185,62 @@ node app/missions.mjs --data "DATA_FOLDER" apply "M-016 notes replace: Start wit
 
 A new mission is last in importance. Move it only if the person asks.
 
+## People
+
+The team lives in person files. `people` lists everyone with today's state and the missions they are on, `person <name>` shows one person (absences, plans, the last 12 months of work with co-workers and workdays, every mission ever), `away` shows who is away today and in the next 14 days (`away --days 30` for longer) and warns when everyone on a mission is away. `show` also prints the names on each period (`who?` means unknown), blocked ranges and notes such as `Dana away, back Sun`.
+
+```
+node app/missions.mjs --data "DATA_FOLDER" people
+node app/missions.mjs --data "DATA_FOLDER" person Noa
+node app/missions.mjs --data "DATA_FOLDER" person Noa --json
+node app/missions.mjs --data "DATA_FOLDER" away
+node app/missions.mjs --data "DATA_FOLDER" away --days 30
+node app/missions.mjs --data "DATA_FOLDER" find billing
+```
+
+The lines, each starting with the person's name (the name must already be on the team, or be added first):
+
+```
+node app/missions.mjs --data "DATA_FOLDER" apply "person new: Rina" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "Noa away: 2026-12-20..2027-01-09 | reserve duty" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "Noa away: 2026-11-27..2026-11-29" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "Rina away: 2026-12-14.. | sick" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "Noa away 0: 2026-12-01..2026-12-04" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "Rina away remove: 0" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "Amir next: M-010" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "Yael next: M-010 | 2027-01-04" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "Yael next remove: M-010" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "Amir event: 2026-12-14..2026-12-16 | course" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-014 add reserve/Yossi" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-002 period 0 people: Amir, Noa" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-002 period 0 people: unknown" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "Yael left: 2027-03-31" --by glm
+```
+
+What each one means: add a person; add an absence `from..to | kind` (both days are away; one day is just `2026-12-14`; no end, as in `2026-12-14..`, means the return date is unknown); change absence 0 or remove it (`person Noa` numbers them from 0); plan a mission for a person, with or without a start date; remove that plan; a dated event; add a person from outside the team; set who worked on period 0 of a mission (`unknown` clears the names); set the last day on the team.
+
+Rules for absences and dates:
+
+- Today's date is the one you know from your own context. If you do not have it, ask the person once. Never guess it.
+- Write only the kind of an absence: `vacation`, `sick`, `reserve duty` or `course`. Never write a diagnosis, a family matter or any private detail, even when the person says it. If they give no kind, write no reason.
+- Never invent a date or a name. If the person gives no end, ask, or write the open form `from..` when they say they do not know. If the name is not in `people`, ask whether to add them with `person new:`; do not pick the nearest name.
+- "From the 20th" is the next 20th that has not passed (today counts). "Until Monday" means back on Monday, so the last away day is the day before. "For three weeks from the 20th" ends 21 days after the start, minus one: 20 Dec plus three weeks is `2026-12-20..2027-01-09`. "For N days" works the same way. The work week is Sunday to Thursday, but write calendar dates as said; do not skip weekends yourself.
+- Plans are `next:` lines. "I want Amir on the billing split after New Year": run `find billing` to get the id, then write `Amir next: M-010`. "After New Year" is not a date, so write no date and say so: "Planned for Amir, with no start date." Add `| 2027-01-04` only when the person gives a day.
+- People from outside the team are `reserve/<name>` (`M-014 add reserve/Yossi`). They have no record and are never away.
+- When a mission is done, or the person is added to it, their plan for it goes by itself.
+
+What the person says, and what you write. Dates assume today is Friday 2026-11-27:
+
+| They say | You write |
+|---|---|
+| "Noa is out until Monday" | `Noa away: 2026-11-27..2026-11-29` |
+| "Noa has reserve duty from the 20th for three weeks" | `Noa away: 2026-12-20..2027-01-09 \| reserve duty` |
+| "Amir is sick, no idea when he is back" | `Amir away: 2026-11-27.. \| sick` |
+| "I want Amir on the billing split after New Year" | `Amir next: M-010` |
+| "Yael leaves on 31 March" | `Yael left: 2027-03-31` |
+
+After an `apply`, read the printed line back to the person in one sentence. Then run `away` or `person <name>` when they ask who is free.
+
 ## Errors
 
 An error prints one sentence and exits with code 1. Nothing was changed, not even the other lines of the same `apply`. Real output of the first refused example below: `There is no mission M-099.` Read the sentence, fix the line, run it again. If the mission or the wording is unclear, ask the person. These examples are refused on purpose:
@@ -191,6 +248,7 @@ An error prints one sentence and exits with code 1. Nothing was changed, not eve
 ```refused
 node app/missions.mjs --data "DATA_FOLDER" apply "M-099 above M-001" --by glm
 node app/missions.mjs --data "DATA_FOLDER" apply "M-006 status: flying" --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "Dnaa away: 2026-12-01 | vacation" --by glm
 ```
 
 "Nothing changed." with exit code 0 means the mission already had that value. Say so.

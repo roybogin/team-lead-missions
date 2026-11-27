@@ -42,6 +42,7 @@ test('set: every field, with the line in the header and the log', async () => {
     'M-006 deadline: 2026-12-21 → 2026-12-20',
     'M-006 partners: Product → Product, Finance',
     'M-006 status: Can start → Blocked on someone',
+    `M-006 blocked from ${TODAY}`,
   ]);
   const text = await read(dir, 'missions/M-006/mission.md');
   for (const l of ['title: Plan capacity for Q1', 'length: long', 'waiting: Dana in Legal', 'due: 2026-12-20', 'partners: Product, Finance', 'status: blocked']) {
@@ -80,7 +81,7 @@ test('set with expect: applies when current, refuses a stale value', async () =>
   assert.equal(await read(dir, 'missions/M-008/mission.md'), before);
   assert.equal(await exists(dir, 'changes.jsonl'), false);
   const good = await ok(dir, { type: 'set', id: 'M-008', field: 'status', value: 'start', expect: 'blocked' });
-  assert.deepEqual(good.lines, ['M-008 status: Blocked on someone → Can start']);
+  assert.deepEqual(good.lines, ['M-008 status: Blocked on someone → Can start', `M-008 blocked until ${TODAY}`]);
 });
 
 test('setting a field to its current value writes nothing', async () => {
@@ -129,7 +130,7 @@ test('rank: top, bottom and a 1-based position', async () => {
 test('person: add and remove one person', async () => {
   const dir = await freshCopy();
   let r = await ok(dir, [{ type: 'person', id: 'M-010', add: 'Noa' }, { type: 'person', id: 'M-010', add: 'Amir' }]);
-  assert.deepEqual(r.lines, ['M-010 who+: Noa', 'M-010 who+: Amir']);
+  assert.deepEqual(r.lines, ['M-010 who+: Noa', 'Noa next-: M-010 (from 2026-12-06) (now on it)', 'M-010 who+: Amir']);
   assert.ok((await read(dir, 'missions/M-010/mission.md')).includes('\npeople: Noa, Amir\n'));
   r = await ok(dir, { type: 'person', id: 'M-010', remove: 'noa' });
   assert.deepEqual(r.lines, ['M-010 who-: Noa']);
@@ -155,9 +156,9 @@ test('note appends on a new line; notes replaces the whole text', async () => {
 test('period: add, set and remove', async () => {
   const dir = await freshCopy();
   let r = await ok(dir, { type: 'period', id: 'M-013', add: { from: '2026-11-01', to: '2026-11-03' } });
-  assert.deepEqual(mission(r.state, 'M-013').periods, [{ from: '2026-11-01', to: '2026-11-03' }]);
+  assert.deepEqual(mission(r.state, 'M-013').periods, [{ from: '2026-11-01', to: '2026-11-03', people: null }]);
   r = await ok(dir, { type: 'period', id: 'M-013', set: { index: 0, from: '2026-11-02', to: '2026-11-04' } });
-  assert.deepEqual(mission(r.state, 'M-013').periods, [{ from: '2026-11-02', to: '2026-11-04' }]);
+  assert.deepEqual(mission(r.state, 'M-013').periods, [{ from: '2026-11-02', to: '2026-11-04', people: null }]);
   assert.ok((await read(dir, 'missions/M-013/mission.md')).includes('\nperiods: 2026-11-02..2026-11-04\n'));
   r = await ok(dir, { type: 'period', id: 'M-013', remove: 0 });
   assert.deepEqual(mission(r.state, 'M-013').periods, []);
@@ -174,11 +175,11 @@ test('period: an open period is refused on a mission that is not being worked on
   assert.equal(await read(dir, 'missions/M-012/mission.md'), await read(await freshCopy(), 'missions/M-012/mission.md'));
   // a closed one-day period is fine, and so is reopening it only on a working mission
   let r = await ok(dir, { type: 'period', id: 'M-012', add: { from: '2026-11-26', to: '2026-11-26' } });
-  assert.deepEqual(mission(r.state, 'M-012').periods, [{ from: '2026-11-26', to: '2026-11-26' }]);
+  assert.deepEqual(mission(r.state, 'M-012').periods, [{ from: '2026-11-26', to: '2026-11-26', people: null }]);
   await refused(dir, { type: 'period', id: 'M-012', set: { index: 0, to: '' } }, open);
   // closing the open period of a working mission, then adding a closed one, stays allowed
   r = await ok(dir, { type: 'period', id: 'M-002', add: { from: '2026-11-26', to: '2026-11-26' } });
-  assert.equal(mission(r.state, 'M-002').periods.length, 2);
+  assert.equal(mission(r.state, 'M-002').periods.length, 3);
   // a status change and a period in one group: working opens its own period, a second open one is refused
   await refused(dir, [{ type: 'set', id: 'M-013', field: 'status', value: 'working' }, { type: 'period', id: 'M-013', add: { from: '2026-11-26', to: '' } }], /already has an open work period/);
 });
@@ -228,7 +229,7 @@ test('new: creates a mission last in importance, status start unless given', asy
   const w = await ok(dir, { type: 'new', title: 'Rewrite the importer', length: 'long', status: 'working', people: ['Noa'], due: '2027-01-10' });
   const m2 = mission(w.state, 'M-017');
   assert.equal(m2.length, 'long');
-  assert.deepEqual(m2.periods, [{ from: TODAY, to: '' }]);
+  assert.deepEqual(m2.periods, [{ from: TODAY, to: '', people: ['Noa'] }]);
   assert.deepEqual(m2.people, ['Noa']);
   assert.deepEqual(w.lines, ['M-017 new: Rewrite the importer', `M-017 work started ${TODAY}`]);
   await refused(dir, { type: 'new', title: '' }, /needs a title/);
@@ -251,19 +252,19 @@ test('status rules: working opens and closes periods on the injected date', asyn
   const dir = await freshCopy();
   let r = await ok(dir, { type: 'set', id: 'M-001', field: 'status', value: 'working' }, { today: '2026-11-20' });
   assert.deepEqual(r.lines, ['M-001 status: Can start → Being worked on', 'M-001 work started 2026-11-20']);
-  assert.deepEqual(mission(r.state, 'M-001').periods, [{ from: '2026-11-20', to: '' }]);
+  assert.deepEqual(mission(r.state, 'M-001').periods, [{ from: '2026-11-20', to: '', people: ['Noa'] }]);
   r = await ok(dir, { type: 'set', id: 'M-001', field: 'status', value: 'blocked' }, { today: '2026-11-25' });
-  assert.deepEqual(r.lines, ['M-001 status: Being worked on → Blocked on someone', 'M-001 work paused 2026-11-25']);
-  assert.deepEqual(mission(r.state, 'M-001').periods, [{ from: '2026-11-20', to: '2026-11-25' }]);
+  assert.deepEqual(r.lines, ['M-001 status: Being worked on → Blocked on someone', 'M-001 work paused 2026-11-25', 'M-001 blocked from 2026-11-25']);
+  assert.deepEqual(mission(r.state, 'M-001').periods, [{ from: '2026-11-20', to: '2026-11-25', people: ['Noa'] }]);
   r = await ok(dir, { type: 'set', id: 'M-001', field: 'status', value: 'working' }, { today: '2026-11-27' });
-  assert.deepEqual(mission(r.state, 'M-001').periods, [{ from: '2026-11-20', to: '2026-11-25' }, { from: '2026-11-27', to: '' }]);
-  assert.ok((await read(dir, 'missions/M-001/mission.md')).includes('\nperiods: 2026-11-20..2026-11-25, 2026-11-27..\n'));
+  assert.deepEqual(mission(r.state, 'M-001').periods, [{ from: '2026-11-20', to: '2026-11-25', people: ['Noa'] }, { from: '2026-11-27', to: '', people: ['Noa'] }]);
+  assert.ok((await read(dir, 'missions/M-001/mission.md')).includes('\nperiods: 2026-11-20..2026-11-25 (Noa), 2026-11-27.. (Noa)\nblocked: 2026-11-25..2026-11-27\n'));
   // Already open: entering working again does not open a second one.
   r = await ok(dir, { type: 'set', id: 'M-002', field: 'status', value: 'working' });
   assert.deepEqual(r.lines, []);
   // A clock function works as well as a date.
   r = await ok(dir, { type: 'set', id: 'M-002', field: 'status', value: 'partial' }, { now: () => new Date(2026, 11, 2, 9, 0) });
-  assert.deepEqual(mission(r.state, 'M-002').periods, [{ from: '2026-10-12', to: '2026-12-02' }]);
+  assert.deepEqual(mission(r.state, 'M-002').periods, [{ from: '2026-10-12', to: '2026-11-08', people: ['Amir'] }, { from: '2026-11-09', to: '2026-12-02', people: ['Amir', 'Noa'] }]);
 });
 
 test('status rules: done leaves the order, reopening puts it last', async () => {
@@ -275,7 +276,7 @@ test('status rules: done leaves the order, reopening puts it last', async () => 
   r = await ok(dir, { type: 'set', id: 'M-015', field: 'status', value: 'start' });
   assert.equal((await order(dir)).at(-1), 'M-015');
   assert.equal(r.state.order.at(-1), 'M-015');
-  assert.deepEqual(mission(r.state, 'M-015').periods, [{ from: '2026-11-04', to: '2026-11-06' }]);
+  assert.deepEqual(mission(r.state, 'M-015').periods, [{ from: '2026-11-04', to: '2026-11-06', people: ['Amir'] }]);
 });
 
 test('order.txt forgiveness: missing, unknown, done, blank and duplicate lines', async () => {
@@ -306,7 +307,7 @@ test('remove also takes {index} or {name} objects', async () => {
   let r = await ok(dir, { type: 'link', id: 'M-003', remove: { index: 1 } });
   assert.deepEqual(r.lines, ['M-003 link removed: Mission folder']);
   r = await ok(dir, { type: 'period', id: 'M-007', remove: { index: 0 } });
-  assert.deepEqual(r.state.missions.find((m) => m.id === 'M-007').periods, [{ from: '2026-10-20', to: '2026-10-31' }]);
+  assert.deepEqual(r.state.missions.find((m) => m.id === 'M-007').periods, [{ from: '2026-10-20', to: '2026-10-31', people: ['Amir'] }]);
   r = await ok(dir, { type: 'mail', id: 'M-012', remove: { name: '2026-11-12-device-budget-q1' } });
   assert.deepEqual(r.lines, ['M-012 mail removed: Device budget Q1']);
 });

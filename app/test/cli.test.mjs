@@ -160,7 +160,7 @@ test('help, no arguments and unknown commands', async () => {
   for (const args of [[], ['help']]) {
     const r = run(args, { MISSIONS_DATA: d });
     assert.equal(r.code, 0);
-    assert.equal((r.out.match(/^\s+apply "/gm) || []).length, 4);
+    assert.equal((r.out.match(/^\s+apply "/gm) || []).length, 5);
   }
   const r = run(['frobnicate', '--data', d]);
   assert.equal(r.code, 1);
@@ -220,4 +220,31 @@ test('find: plain words to missions, best first, with where they matched', async
   r = run(['--data', d, 'find', 'the', 'mission']);
   assert.equal(r.code, 1);
   assert.match(r.err, /Give some words/);
+});
+
+test('people, person and away print today\'s state; show prints period names, blocked ranges and notes', async () => {
+  const d = await freshCopy();
+  const env = { MISSIONS_TODAY: '2026-11-27' };
+  const people = run(['--data', d, 'people'], env);
+  assert.equal(people.code, 0);
+  assert.match(people.out, /^Amir\s+away, back Sun\s+M-002, M-007$/m);
+  assert.match(people.out, /^Noa\s+away from Tue\s+/m);
+  const away = run(['--data', d, 'away'], env);
+  assert.match(away.out, /Amir\s+2026-11-26\.\.2026-11-27 \| sick\s+away, back Sun/);
+  assert.match(away.out, /M-014\s+Design review.*Everyone on it is away 1–3 Dec/);
+  assert.doesNotMatch(run(['--data', d, 'away', '--days', '2'], env).out, /Everyone on it/);
+  assert.equal(run(['--data', d, 'away', '--days', 'x'], env).code, 1);
+  const noa = run(['--data', d, 'person', 'noa'], env);
+  assert.match(noa.out, /\[0\] 2026-12-01\.\.2026-12-03 \| reserve duty/);
+  assert.match(noa.out, /Planned for Noa \(from 6 Dec\)/);
+  assert.equal(JSON.parse(run(['--data', d, 'person', 'Noa', '--json'], env).out).name, 'Noa');
+  const nobody = run(['--data', d, 'person', 'Nobody'], env);
+  assert.equal(nobody.code, 1);
+  assert.match(nobody.err, /There is no person Nobody/);
+  const show = run(['--data', d, 'show', 'M-002'], env).out;
+  assert.match(show, /\[1\] 2026-11-09\.\. \(Amir, Noa\) \(open\)/);
+  assert.match(show, /Amir away, back Sun/);
+  assert.match(run(['--data', d, 'show', 'M-003'], env).out, /blocked:\n  \[0\] 2026-11-19\.\. \(open\)/);
+  assert.match(run(['--data', d, 'show', 'M-010'], env).out, /Planned for Noa \(from 6 Dec\)/);
+  assert.match(run(['--data', d, 'find', 'Yossi'], env).out, /M-005/);
 });

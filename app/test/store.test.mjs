@@ -15,17 +15,18 @@ test('readState on sample-data: 15 missions, 14 in order', async () => {
   assert.deepEqual(s.order, SAMPLE_ORDER);
   assert.deepEqual(s.missions.map((m) => m.id), Array.from({ length: 15 }, (_, i) => 'M-' + String(i + 1).padStart(3, '0')));
   const m3 = s.missions.find((m) => m.id === 'M-003');
-  assert.deepEqual(Object.keys(m3).sort(), ['created', 'due', 'id', 'length', 'links', 'mails', 'notes', 'partners', 'people', 'periods', 'status', 'title', 'waiting'].sort());
+  assert.deepEqual(Object.keys(m3).sort(), ['created', 'due', 'id', 'length', 'links', 'mails', 'notes', 'partners', 'people', 'periods', 'blocked', 'status', 'title', 'waiting'].sort());
   assert.equal(m3.status, 'blocked');
   assert.deepEqual(m3.people, ['me']);
-  assert.deepEqual(m3.periods, [{ from: '2026-11-10', to: '2026-11-18' }]);
+  assert.deepEqual(m3.periods, [{ from: '2026-11-10', to: '2026-11-18', people: ['me'] }]);
+  assert.deepEqual(m3.blocked, [{ from: '2026-11-19', to: '' }]);
   assert.equal(m3.links.length, 2);
   assert.deepEqual(m3.mails.map((x) => x.name), ['2026-11-09-questionnaire.md', '2026-11-12-audit-scope.md', '2026-11-18-section-4-timing.md']);
   assert.equal(m3.mails[0].file, '2026-11-09-questionnaire.eml');
   assert.equal(m3.mails[0].from, 'Auditor');
   assert.equal(s.missions.find((m) => m.id === 'M-015').status, 'done');
   assert.deepEqual(s.missions.find((m) => m.id === 'M-010').people, []);
-  assert.deepEqual(await checkData(SAMPLE), { ok: true, problems: [] });
+  assert.deepEqual(await checkData(SAMPLE), { ok: true, problems: [], warnings: [] });
 });
 
 test('a group with one invalid change writes nothing at all', async () => {
@@ -48,7 +49,7 @@ test('a group with one invalid change writes nothing at all', async () => {
 test('an empty folder works; a missing folder is refused', async () => {
   const empty = await fs.mkdtemp(path.join(os.tmpdir(), 'missions-empty-'));
   try {
-    assert.deepEqual(await readState(empty), { missions: [], order: [] });
+    assert.deepEqual(await readState(empty), { missions: [], order: [], people: [] });
     const r = await applyChanges(empty, { type: 'new', title: 'First one' }, opts);
     assert.equal(r.ok, true, r.error);
     assert.deepEqual(r.created, ['M-001']);
@@ -170,7 +171,7 @@ test('the log: one entry per group with full before and after texts', async () =
   assert.equal(e.time, '2026-11-25T14:02:11.120Z');
   assert.equal(r.time, e.time);
   assert.equal(e.by, 'board');
-  assert.deepEqual(e.lines, ['M-013 status: Can start → Blocked on someone', 'M-013 move above M-008']);
+  assert.deepEqual(e.lines, ['M-013 status: Can start → Blocked on someone', 'M-013 blocked from 2026-11-25', 'M-013 move above M-008']);
   assert.deepEqual(Object.keys(e.files).sort(), ['missions/M-013/mission.md', 'order.txt']);
   assert.equal(e.files['order.txt'].before, orderBefore);
   assert.equal(e.files['order.txt'].after, await read(dir, 'order.txt'));
@@ -192,7 +193,7 @@ test('undo restores files exactly, and a second undo undoes the entry before', a
   await applyChanges(dir, [{ type: 'set', id: 'M-008', field: 'status', value: 'done' }, { type: 'person', id: 'M-008', add: 'Amir' }], opts);
   let u = await undoLast(dir, opts);
   assert.equal(u.ok, true, u.error);
-  assert.deepEqual(u.lines, ['undo: M-008 status: Blocked on someone → Done', 'undo: M-008 who+: Amir']);
+  assert.deepEqual(u.lines, ['undo: M-008 status: Blocked on someone → Done', 'undo: M-008 blocked until 2026-11-25', 'undo: M-008 who+: Amir']);
   const afterOne = pick(await tree(dir));
   delete afterOne['changes.jsonl']; delete middle['changes.jsonl'];
   assert.deepEqual(afterOne, middle);

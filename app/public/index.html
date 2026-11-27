@@ -20,9 +20,13 @@
           <button type="button" data-view="status">By status</button>
           <button type="button" data-view="length">By length</button>
           <button type="button" data-view="rank">By importance</button>
+          <button type="button" data-view="team">Team timeline</button>
+          <button type="button" data-view="timeline">Mission timeline</button>
         </div>
         <button type="button" class="btn" id="newbtn">New mission</button>
+        <button type="button" class="btn" id="teambtn">Team</button>
         <button type="button" class="btn" id="theme"></button>
+        <button type="button" class="btn" id="lock">Lock</button>
       </div>
     </div>
     <form class="newform" id="newform" hidden>
@@ -35,6 +39,11 @@
       <button type="submit" class="btn" id="new-create">Create</button>
       <button type="button" class="linkbtn" id="new-cancel">Cancel</button>
     </form>
+    <div class="newform teampanel" id="teampanel" hidden>
+      <div class="bar"><h2>Team</h2><button type="button" class="linkbtn" id="team-close">Close</button></div>
+      <div id="teamlist"></div>
+      <div class="cmd"><input class="field" id="team-new" aria-label="Name of the new person" placeholder="Name of the new person" autocomplete="off"><button type="button" class="btn" id="team-add">Add a person</button></div>
+    </div>
     <div class="maildrop" id="maildrop"><b>Drop a mail here to start a mission</b><span>Drag it out of Outlook, or drop a saved .msg or .eml file. Drop it on a card to attach it to that mission.</span></div>
     <div id="board"></div>
     <div class="donebar" id="donebar"></div>
@@ -53,6 +62,6 @@
   </div>
   <div id="pageview" hidden></div>
 </div>
-<script src="board.js"></script>
+<script type="module" src="board.js"></script>
 </body>
 </html>

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mission board</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="board.css">
+</head>
+<body class="loginpage">
+<main class="login">
+  <h1>Mission board</h1>
+  <form id="loginform">
+    <label for="password">Password</label>
+    <input class="field" id="password" type="password" autocomplete="current-password" autofocus required>
+    <button type="submit" class="btn" id="loginbtn">Open the board</button>
+    <div class="msg" id="loginmsg" role="alert"></div>
+  </form>
+  <p class="soft">Forgot the password? Reset it with <code>node app\missions.mjs password</code> on this machine, in the repository folder.</p>
+</main>
+<script src="login.js"></script>
+</body>
+</html>

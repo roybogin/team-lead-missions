@@ -48,3 +48,40 @@ Outcome: the board's "Add a period" sends a one-day period unless the mission is
 
 ## Make the browser checks steady on a busy machine — 2026-11-26
 Outcome: check 6 read the confirmation before the page had the server's answer and now waits for it; the failure of check 17 was a consequence of that one; every wait in `ui-check.mjs` now lasts at least 12 seconds before giving up, which costs nothing when the condition holds. Checked: twenty runs, five at a time to load the machine, all passed 29 of 29.
+
+## Fold the people design into DESIGN.md — 2026-11-27
+Outcome: DESIGN.md now holds person.md, named periods, `blocked:`, reserve, the work week, the new changes, change lines and log lines, the status rules that keep history, `checkData` problems and warnings, the `people`/`person`/`away` commands, `/lib/history.mjs`, and the board's people notes, team list, person page and two timelines. The spec is marked `approved (trial)`: the user approved it for a test trial.
+Checked: read the spec section by section against the new DESIGN.md text.
+
+## Store people: person files and their changes — 2026-11-27
+Outcome: `people/<folder>/person.md` parsed and written in `format.mjs`, loaded in `store.mjs`, `people` in `readState`; `person-new`, `person-set`, `person-entry`, `person-note(s)` changes and their lines; `reserve/<name>` creates the reserve person; mission `person` add refuses unknown and departed names; `checkData` returns problems and warnings. Sample has me, Amir, Noa, Yael and reserve (M-005 has `reserve/Yossi`). `Dana rename:` is parsed but refused until the next task.
+Checked: `node --test app/test/` 165/165; `check` OK on a sample copy; `person new: Rina` + `Rina away: …` then `undo` left the copy identical (`diff -r`, without changes.jsonl); browser checks 29/29.
+
+## Record who worked in each work period — 2026-11-27
+Outcome: periods carry names (`(Dana, Noa)`, unknown without parentheses, `()` for nobody); entering `working` opens a named period; adding or removing a person splits the open period (renames in place the same day); new `blocked:` field kept by the status rules, with `blocked` add/set/remove lines and a `check` problem when out of step; `period … people:` lines; `next:` dropped when the person is added or the mission is done; `Dana rename:` across all missions; leavers refused on periods past their `left`. Sample periods have names (M-001, M-014 and M-007's first period stay unknown); M-003, M-008, M-012 have blocked ranges.
+Checked: `node --test app/test/` 188/188, including undo of a split and of a rename; `check` OK on a sample copy; browser checks 29/29.
+
+## Give the agent people commands — 2026-11-27
+Outcome: pure `app/lib/history.mjs` (person and mission history, absence notes, everyone-away, leaver notes, plans, lanes); `people`, `person <name> [--json]`, `away [--days n]` commands; `show` prints period names ("who?"), blocked ranges and people notes; `find` matches period names; AGENT-GUIDE.md has a People section. Vague dates ("after New Year") become an undated `next:` and the agent says so.
+Checked: `node --test app/test/` 204/204 including the guide test. "Noa has reserve duty from the 20th for three weeks" on 2026-11-27 → `Noa away: 2026-12-20..2027-01-09 | reserve duty` (20 Dec is a Sunday, back Sun 10 Jan), applied on a sample copy.
+
+## Show absences and people on the board, and build the person page and team list — 2026-11-27
+Outcome: `/api/state` carries `people` and `today`; `/lib/history.mjs` and `/lib/format.mjs` are served to the board, which is now an ES module and uses the same code as the command line. Cards and the mission page show absence notes, the everyone-away warning, leaver notes and plans; names link to the person page (`#person=<name>`, any letter case); a "who?" period is filled in on the mission page; "Add a person" suggests current members. The person page has the profile (editable `left`), plans, absences, the last 12 months as three SVG lanes (`app/public/lanes.js`, reusable by the timelines), recent and full history, and notes with the two-edits guard; the Team button lists everyone and adds a person; the reserve page lists outsiders. Checked: `node --test app/test/` and `node app/test/ui-check.mjs` (37 checks, fixed date 2026-11-27) pass; I looked at the light and dark screenshots.
+
+## Build the team timeline view — 2026-11-27
+Outcome: a "Team timeline" layout beside the other three (mockup A), inline SVG from `lanes.js` and `timelines.js`: a row per current member (`me` first, then by name; leavers who worked in range dimmed), one reserve row labelled `M-005 · Yossi`, sub-lanes for parallel missions, bars in a colour stable per mission id, absences hatched also over work bars, ★ events, dated plans as dashed bars (red when overdue), undated plans as chips after the name, a today line, the future shaded, hover details, click a bar for the mission and a name for the person page. Last 12 months plus next 8 weeks, opening with today in view; zoom 3 months (default) or 1 year, remembered in local storage. Absences carry no text on the bars; the hover names the kind. Checked: browser check 38 on the sample (rows, bars, covers, events, plans, chips, reserve label, today in view in both zooms, click a bar, click a name); screenshots in light and dark looked right.
+
+## Build the mission timeline view and each mission's cycle — 2026-11-27
+Outcome: a "Mission timeline" layout (mockup B) with a row per open mission (importance order) then done ones worked in range (latest first), bar thickness as the people who worked, names on the bar when they fit, grey "who?" for unknown, dotted idle gaps with their days, dashed red blocked ranges, dashed planned starts, and the next 14 days' everyone-away warnings above; the same range and zoom as the team timeline. The mission page has a "Cycle" sheet with its own row over its whole life. Checked: browser checks 39 and 40 (row order, thickness, "who?", M-003, M-008 and M-012 show a `.blocked` element and no `.idle` one, M-007 shows idle gaps, warnings above, cycle row on M-003 and M-007, "Not started yet" on M-001, layout and zoom survive a reload); 205 unit tests and 40 browser checks pass, twice.
+
+## Send the board's text box to GLM — dropped 2026-11-27
+Outcome: dropped. The user talks to GLM in T3 or a terminal, which changes missions through the command line; the board's box keeps its fixed phrases.
+Checked: user's answer, 2026-11-27.
+
+## Decide how the data folder is protected — 2026-11-27
+Outcome: Windows login plus a password on the board (the command line stays open for the agent), reset from the command line. Rules in DESIGN.md "Protection". Erasing a person from the log is left for later; LDAP login with admin and user rights comes with the private-network version.
+Checked: user's answers, 2026-11-27.
+
+## Lock the board with a password — 2026-11-27
+Outcome: `node app/missions.mjs password` stores a salted scrypt hash in `<data>/password.txt` (`app/lib/password.mjs`); the server refuses to start without it; everything except the login page, `login.js` and `board.css` needs the session cookie (401 for `/api/*` and `/files/*`, redirect to `/login` for pages); a "Lock" button beside the theme switch; the board goes to the login page on any 401; `start.cmd` asks for a password on the first run. DESIGN.md gained a few details (reset counts without a restart, logout closes the event stream, the Origin check runs before the session check). Existing server tests and browser checks log in with a helper, with no bypass in the product code.
+Checked: `node --test app/test/` passes 218 of 218 (13 new, in `password.test.mjs`: right and wrong password, 401 without a cookie, redirects, logout, a hash from piped input, no start without the file, backup, undo and check with the file there); `node app/test/ui-check.mjs` passes 42 of 42 five times in a row (new checks 38 and 39: log in, Lock, back to the login page, and a deleted cookie mid-session). Unverified: the hidden prompt on a real terminal and in Windows cmd (only the piped path is tested), and `start.cmd` on Windows.

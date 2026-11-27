@@ -7,19 +7,28 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cp from 'node:child_process';
+import crypto from 'node:crypto';
 import { readState, readLog, applyChanges, undoLast, attachMail, resolveDataDir } from './lib/store.mjs';
 import { parseChangeText } from './lib/changes.mjs';
-import { ID_PATTERN } from './lib/format.mjs';
+import { ID_PATTERN, localDate } from './lib/format.mjs';
 import { MAIL_FILE_LIMIT } from './lib/mailfile.mjs';
+import { readPasswordFile, verifyPassword, PASSWORD_FILE } from './lib/password.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(HERE, 'public');
+const LIB_DIR = path.join(HERE, 'lib');
+// The only library files the board loads in the browser.
+const BROWSER_LIB = new Set(['history.mjs', 'format.mjs']);
 const HOST = '127.0.0.1';
 const BODY_LIMIT = 2 * 1024 * 1024;
 const LOG_LIMIT = 50;
 const DEBOUNCE_MS = 200;
 const KEEPALIVE_MS = 25000;
 const POLL_MS = 1000;
+const WRONG_PASSWORD_MS = 1000;
+const COOKIE = 'board_session';
+// What anyone may fetch without logging in: the login page and the two files it uses.
+const LOGIN_ASSETS = new Set(['/login', '/login.js', '/board.css']);
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -197,7 +206,7 @@ async function folderSignature(dir) {
     try { entries = await fsp.readdir(abs, { withFileTypes: true }); } catch { return; }
     for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const p = path.join(abs, e.name);
-      if (e.isDirectory()) { parts.push(`d:${p}`); await walk(p); } else {
+      if (e.isDirectory()) { parts.push(`d:${p}`); await walk(p); } else if (abs === dir && e.name === PASSWORD_FILE) { /* a reset is not a board change */ } else {
         try { const st = await fsp.stat(p); parts.push(`${p}:${st.mtimeMs}:${st.size}`); } catch { /* gone meanwhile */ }
       }
     }
@@ -225,7 +234,7 @@ function watchFolder(dir, onChange) {
     }, POLL_MS);
   };
   try {
-    watcher = fs.watch(dir, { recursive: true }, () => onChange());
+    watcher = fs.watch(dir, { recursive: true }, (kind, name) => { if (name !== PASSWORD_FILE) onChange(); });
     watcher.on('error', () => { try { watcher.close(); } catch { /* already closed */ } watcher = null; startPolling(); });
   } catch {
     watcher = null;
@@ -246,6 +255,17 @@ export async function startServer({ dataDir, port = 4173, host = HOST, opener = 
   let st = null;
   try { st = await fsp.stat(dir); } catch { /* reported next */ }
   if (!st || !st.isDirectory()) throw new Error('There is no data folder at the given --data path.');
+  if ((await readPasswordFile(dir)) === null) throw new Error(`The board has no password yet. Set one with: node app/missions.mjs --data "${dir}" password`);
+
+  // Logged-in browsers: session token -> true. Kept in memory, so a restart logs everyone out.
+  const sessions = new Set();
+  const tokenOf = (req) => {
+    for (const part of String(req.headers.cookie || '').split(';')) {
+      const i = part.indexOf('=');
+      if (i > 0 && part.slice(0, i).trim() === COOKIE) return part.slice(i + 1).trim();
+    }
+    return null;
+  };
 
   const clients = new Set();
   let timer = null;
@@ -271,7 +291,7 @@ export async function startServer({ dataDir, port = 4173, host = HOST, opener = 
   const stateBody = async () => {
     const state = await readState(dir);
     const log = (await readLog(dir, LOG_LIMIT)).map(({ files, ...rest }) => rest);
-    return { ...state, log };
+    return { ...state, today: process.env.MISSIONS_TODAY || localDate(new Date()), log };
   };
 
   const answer = async (res, r) => {
@@ -335,6 +355,34 @@ export async function startServer({ dataDir, port = 4173, host = HOST, opener = 
     const rawPath = (req.url || '/').split('?')[0].split('#')[0];
     if (!rawPath.startsWith('/')) throw new HttpError(400, 'That address is not valid.');
 
+    if (rawPath === '/api/login') {
+      if (method !== 'POST') throw new HttpError(405, 'Use POST for this address.');
+      const body = await readJson(req);
+      const stored = await readPasswordFile(dir);
+      if (typeof body.password !== 'string' || stored === null || !(await verifyPassword(body.password, stored))) {
+        await new Promise((resolve) => { setTimeout(resolve, WRONG_PASSWORD_MS).unref(); });
+        throw new HttpError(401, 'That password is not right.');
+      }
+      const token = crypto.randomBytes(32).toString('hex');
+      sessions.add(token);
+      return send(res, 200, JSON.stringify({ ok: true }), { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/` });
+    }
+
+    // Everything below needs a session.
+    const token = tokenOf(req);
+    const loggedIn = token !== null && sessions.has(token);
+    if (!loggedIn && !((method === 'GET' || method === 'HEAD') && LOGIN_ASSETS.has(rawPath))) {
+      if (rawPath.startsWith('/api/') || rawPath.startsWith('/files/') || (method !== 'GET' && method !== 'HEAD')) throw new HttpError(401, 'The board is locked. Log in at /login.');
+      return send(res, 302, '', { Location: '/login' });
+    }
+
+    if (rawPath === '/api/logout') {
+      if (method !== 'POST') throw new HttpError(405, 'Use POST for this address.');
+      await readBody(req);
+      sessions.delete(token);
+      for (const c of clients) if (c.token === token) { clearInterval(c.ping); clients.delete(c); try { c.res.end(); } catch { /* gone */ } }
+      return send(res, 200, JSON.stringify({ ok: true }), { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` });
+    }
     if (rawPath === '/api/state') {
       if (method !== 'GET') throw new HttpError(405, 'Use GET for this address.');
       return sendJson(res, 200, await stateBody());
@@ -386,7 +434,7 @@ export async function startServer({ dataDir, port = 4173, host = HOST, opener = 
       if (method !== 'GET') throw new HttpError(405, 'Use GET for this address.');
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Content-Type-Options': 'nosniff' });
       res.write('retry: 2000\n: connected\n\n');
-      const client = { res, ping: setInterval(() => res.write(': keep-alive\n\n'), KEEPALIVE_MS) };
+      const client = { res, token, ping: setInterval(() => res.write(': keep-alive\n\n'), KEEPALIVE_MS) };
       clients.add(client);
       req.on('close', () => { clearInterval(client.ping); clients.delete(client); });
       return;
@@ -403,6 +451,15 @@ export async function startServer({ dataDir, port = 4173, host = HOST, opener = 
       const name = cleanSegment(segments[3]);
       return serveFile(res, path.join(dir, 'missions', id, 'mails'), [name], { download: true });
     }
+
+    if (segments[0] === 'lib') {
+      if (segments.length !== 2) throw new HttpError(404, 'Not found.');
+      const name = cleanSegment(segments[1]);
+      if (!BROWSER_LIB.has(name)) throw new HttpError(404, 'Not found.');
+      return serveFile(res, LIB_DIR, [name], { download: false });
+    }
+
+    if (rawPath === '/login') return serveFile(res, PUBLIC_DIR, ['login.html'], { download: false });
 
     const parts = segments.length ? segments.map(cleanSegment) : ['index.html'];
     return serveFile(res, PUBLIC_DIR, parts, { download: false });

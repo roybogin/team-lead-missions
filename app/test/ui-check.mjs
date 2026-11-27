@@ -13,12 +13,22 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../server.mjs';
 import { checkData } from '../lib/store.mjs';
+import { writePasswordFile } from '../lib/password.mjs';
 import { buildMsg } from './cfb.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..', '..');
 const CHROME = process.env.CHROME || '/usr/bin/google-chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// The sample's absences sit around this day; the server and the board both take "today" from it.
+const TODAY = '2026-11-27';
+process.env.MISSIONS_TODAY = TODAY;
+// Where the person page screenshots go, when the caller names a folder.
+// An invented password; the page logs in with it like a person would.
+const PASSWORD = 'sample pass 123';
+// Node's own requests (the page keeps its own cookie) log in once too.
+let nodeCookie = '';
+const KEEP_SHOTS = process.env.SHOTS_DIR || '';
 
 // ---------- DevTools client ----------
 class Cdp {
@@ -53,7 +63,7 @@ class Cdp {
 const results = [];
 const problems = [];       // page exceptions and console errors
 const opened = [];         // what the server's recording opener received
-let refusals = 0, mailRefusals = 0, cdp, dataDir, dropDir, shotDir, shotN = 0, base;
+let refusals = 0, mailRefusals = 0, lockedAnswers = 0, cdp, dataDir, dropDir, shotDir, shotN = 0, base;
 
 const disk = {
   read: (rel) => fs.readFile(path.join(dataDir, ...rel.split('/')), 'utf8'),
@@ -179,6 +189,16 @@ const aboveCard = (cardSel) => async () => { const r = await need(cardSel); retu
 const centre = (sel) => async () => { const r = await need(sel); return { x: r.x + r.w / 2, y: r.y + r.h / 2 }; };
 
 const cardIds = (scope) => ev(`[...document.querySelectorAll(${JSON.stringify(scope + ' .card')})].map((c) => c.dataset.id)`);
+
+// The page starts on the login page; type the password like a person and wait for the board.
+async function logIn(password = PASSWORD) {
+  await waitFor(`location.pathname === '/login' && !!document.getElementById('loginform')`, 8000, 'the login page');
+  await waitFor(`document.readyState === 'complete'`, 4000, 'the login page to finish loading');
+  await typeInto('#password', password);
+  await waitFor(`document.getElementById('password').value.length === ${password.length}`, 4000, 'the password to be typed');
+  await key('Enter', 'Enter', 13);
+  await waitFor(`document.querySelectorAll('.card').length > 0`, 8000, 'the board to load');
+}
 
 // ---------- checks ----------
 const checks = [];
@@ -531,7 +551,7 @@ check('21 a damaged .msg and a .pdf are refused with sentences; card drags still
 check('22 "Open" on a link, a note path and a mail original asks the server to open exactly those', async () => {
   await ev(`location.hash = '#M-003'`);
   await waitFor(`!document.getElementById('pageview').hidden && document.querySelector('.page-title')`, 4000, 'the M-003 page');
-  const mission = (await (await fetch(base + 'api/state')).json()).missions.find((m) => m.id === 'M-003');
+  const mission = (await (await fetch(base + 'api/state', { headers: { Cookie: nodeCookie } })).json()).missions.find((m) => m.id === 'M-003');
   const linkIdx = mission.links.findIndex((l) => l.target === '\\\\share\\missions\\M-003');
   must(linkIdx >= 0, 'sample link missing');
   opened.length = 0;
@@ -686,7 +706,7 @@ check('29 add a period on a blocked mission: it is a closed one-day period and `
   must(headerValue(await disk.mission('M-012'), 'status') === 'blocked', 'M-012 is not blocked');
   await click('[data-add-period]');
   await waitFor(`document.querySelectorAll('.period').length === 1`, 4000, 'one period on the page');
-  const today = await ev(`(() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })()`);
+  const today = TODAY;
   await waitDisk(async () => headerValue(await disk.mission('M-012'), 'periods') === `${today}..${today}`, 4000, `periods: ${today}..${today}`);
   const r = await checkData(dataDir);
   must(r.ok, 'check reports: ' + r.problems.join(' | '));
@@ -694,10 +714,317 @@ check('29 add a period on a blocked mission: it is a closed one-day period and `
   await waitFor(`document.getElementById('pageview').hidden`);
 });
 
+// ---------- people: absences on the board, the person page, the team list ----------
+const cardText = (id) => ev(`document.querySelector('.card[data-id="${id}"]').textContent`);
+async function toBoard() {
+  if (!(await ev(`document.getElementById('pageview').hidden`))) { await click('[data-back]'); await waitFor(`document.getElementById('pageview').hidden`); }
+}
+async function personShot(name) {
+  const prev = await ev(`document.documentElement.dataset.theme || ''`);
+  for (const theme of ['light', 'dark']) {
+    await ev(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`);
+    await sleep(150);
+    await shot(`${name}-${theme}`);
+    if (KEEP_SHOTS) {
+      const r = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      await fs.writeFile(path.join(KEEP_SHOTS, `${name}-${theme}.png`), Buffer.from(r.data, 'base64'));
+    }
+  }
+  await ev(prev ? `document.documentElement.dataset.theme = ${JSON.stringify(prev)}` : `delete document.documentElement.dataset.theme`);
+}
+
+check('30 cards show absence notes, the everyone-away warning and plans, and names are links', async () => {
+  await toBoard();
+  must(/Amir away, back Sun/.test(await cardText('M-002')), 'M-002: ' + await cardText('M-002'));
+  must(/Yael away from Sun/.test(await cardText('M-011')), 'M-011: ' + await cardText('M-011'));
+  const warn = await ev(`[...document.querySelectorAll('.card[data-id="M-014"] .meta.warn')].map((n) => n.textContent)`);
+  must(warn.length === 1 && warn[0] === 'Everyone on it is away 1–3 Dec', 'M-014 warning: ' + warn.join('|'));
+  must(/Planned for Noa/.test(await cardText('M-010')), 'M-010: ' + await cardText('M-010'));
+  must(/Yossi \(reserve\)/.test(await cardText('M-005')), 'M-005: ' + await cardText('M-005'));
+  const links = await ev(`[...document.querySelector('.card[data-id="M-002"] .meta').querySelectorAll('a[data-person]')].map((a) => a.dataset.person + '|' + a.getAttribute('href'))`);
+  must(links.join() === 'Amir|#person=Amir,Noa|#person=Noa', 'name links: ' + links.join());
+  await shot('cards-with-absences');
+});
+
+// The two timelines. They run here, before check 31, while M-014 still has a period with no names.
+let viewBefore = 'status';
+const tlLabels = (sel) => ev(`[...document.querySelectorAll('${sel}')].map((e) => e.dataset.person || e.dataset.open || e.textContent)`);
+const todayInView = () => ev(`(() => { const sc = document.getElementById('tl-scroll'), t = document.querySelector('#tl-scroll svg .today'); if (!sc || !t) return false; const a = sc.getBoundingClientRect(), b = t.getBoundingClientRect(); return b.left >= a.left && b.right <= a.right; })()`);
+async function showTimeline(kind) {
+  await click(`.switch button[data-view="${kind}"]`);
+  await waitFor(`document.querySelector('#tl-scroll svg.lanes g.b, #tl-scroll svg.lanes .today')`, 4000, 'the ' + kind + ' timeline');
+}
+
+check('38 team timeline: a row per person and one for the reserve, bars, absences, plans, today in view, zoom, click a bar and a name', async () => {
+  await toBoard();
+  viewBefore = (await ev(`localStorage.getItem('mission-board-view')`)) || 'status';
+  await showTimeline('team');
+  await waitFor(`document.getElementById('tl-scroll').scrollLeft > 0`, 4000, 'the timeline to open scrolled');
+  const labels = await tlLabels('#tl-labels g.lab');
+  must(labels.join() === 'me,Amir,Noa,Yael,reserve', 'rows: ' + labels.join());
+  const info = await ev(`({
+    work: document.querySelectorAll('#tl-scroll g.work').length, away: document.querySelectorAll('#tl-scroll g.away').length,
+    cover: document.querySelectorAll('#tl-scroll rect.cover').length, events: document.querySelectorAll('#tl-scroll g.event').length,
+    plans: [...document.querySelectorAll('#tl-scroll g.plan')].map((g) => g.dataset.open),
+    chips: [...document.querySelectorAll('#tl-labels g.chip')].map((g) => g.dataset.open),
+    reserve: [...document.querySelectorAll('#tl-scroll g.work')].filter((g) => /·/.test(g.querySelector('text') ? g.querySelector('text').textContent : '')).length,
+    tips: [...document.querySelectorAll('#tl-scroll g.work title')].filter((t) => /with /.test(t.textContent)).length,
+    title: document.querySelector('.tlhead h2').textContent,
+  })`);
+  must(info.work >= 6, info.work + ' work bars');
+  must(info.away >= 3 && info.cover >= 1, `${info.away} absences, ${info.cover} hatched over work bars`);
+  must(info.events >= 2, info.events + ' events');
+  must(info.plans.includes('M-010') && info.plans.includes('M-013') && info.plans.includes('M-007'), 'dated plans: ' + info.plans.join());
+  must(info.chips.join() === 'M-010', 'undated plan chips: ' + info.chips.join());
+  must(info.reserve >= 1, 'the reserve row has no bar labelled with mission and name');
+  must(info.tips >= info.work, `${info.tips} of ${info.work} work bars have a hover text`);
+  must(await todayInView(), 'today is not in view when the timeline opens');
+  // zoom: one year shows more of the line in the same window
+  const wide = await ev(`document.querySelector('#tl-scroll svg').getAttribute('width') * 1`);
+  await click('[data-zoom="year"]');
+  await waitFor(`document.querySelector('[data-zoom="year"]').getAttribute('aria-pressed') === 'true' && document.querySelector('#tl-scroll svg').getAttribute('width') * 1 < ${wide}`, 4000, 'the year zoom');
+  must(await todayInView(), 'today is not in view in the year zoom');
+  await personShot('team-timeline-year');
+  await click('[data-zoom="quarter"]');
+  await waitFor(`document.querySelector('#tl-scroll svg').getAttribute('width') * 1 === ${wide} && document.getElementById('tl-scroll').scrollLeft > 0`, 4000, 'the 3 month zoom');
+  must(await todayInView(), 'today is not in view again after the zoom');
+  await personShot('team-timeline');
+  // clicking a bar opens its mission, clicking a name opens the person
+  await click('#tl-scroll g.work[data-open="M-004"]');
+  await waitFor(`!document.getElementById('pageview').hidden && document.title.startsWith('M-004')`, 4000, 'the M-004 page');
+  await toBoard();
+  await waitFor(`document.querySelector('#tl-labels g[data-person="Amir"]')`, 4000, 'the timeline after Back');
+  await click('#tl-labels g[data-person="Amir"]');
+  await waitFor(`document.getElementById('person-name') && document.getElementById('person-name').textContent === 'Amir'`, 4000, 'the Amir page');
+  await toBoard();
+});
+
+check('39 mission timeline: a row per open mission then done ones, thickness, who?, idle gaps, blocked apart from idle, warnings above', async () => {
+  await showTimeline('timeline');
+  const order = (await disk.order());
+  const labels = await tlLabels('#tl-labels g.lab');
+  must(labels.slice(0, order.length).join() === order.join(), 'open rows are not in importance order: ' + labels.join());
+  const done = labels.slice(order.length);
+  must(done.includes('M-015') && done.join() === done.slice().sort((a, b) => (a === 'M-015' ? 1 : b === 'M-015' ? -1 : 0)).join(), 'done rows (M-015 last worked on 6 Nov, after the later ones): ' + done.join());
+  const info = await ev(`(() => {
+    const q = (s) => [...document.querySelectorAll('#tl-scroll ' + s)];
+    const rows = (s, id) => q(s + '[data-open="' + id + '"]');
+    return {
+      thick: rows('g.work', 'M-002').map((g) => g.querySelector('rect').getAttribute('height') * 1).sort((a, b) => a - b),
+      unknown: rows('g.unknown', 'M-014').map((g) => g.querySelector('text') ? g.querySelector('text').textContent : ''),
+      names: rows('g.work', 'M-002').map((g) => (g.querySelector('text') || {}).textContent || ''),
+      blocked: ['M-003', 'M-008', 'M-012'].map((id) => id + ':' + rows('g.blocked', id).length + '/' + rows('g.idle', id).length),
+      idle: rows('g.idle', 'M-007').map((g) => (g.querySelector('text') || {}).textContent || ''),
+      blockedText: rows('g.blocked', 'M-003').map((g) => (g.querySelector('text') || {}).textContent || ''),
+      blockedClass: rows('g.blocked', 'M-008').map((g) => g.getAttribute('class')),
+      idleClass: rows('g.idle', 'M-007').map((g) => g.getAttribute('class')),
+      plan: rows('g.plan', 'M-010').length,
+      warn: [...document.querySelectorAll('#tl-warn li')].map((l) => l.textContent),
+      warnFirst: !!document.querySelector('#tl-warn') && document.querySelector('#tl-warn').compareDocumentPosition(document.querySelector('.tl')) & 4,
+      title: document.querySelector('.tlhead h2').textContent,
+    };
+  })()`);
+  must(info.title === 'Mission timeline', 'heading ' + info.title);
+  must(info.thick.length === 2 && info.thick[1] > info.thick[0], 'M-002 bar thickness (1 person, then 2): ' + info.thick.join());
+  must(info.names.some((n) => /Amir/.test(n) && /Noa/.test(n)), 'names on the M-002 bar: ' + info.names.join(' | '));
+  must(info.unknown.length === 1 && info.unknown[0] === 'who?', 'M-014 unknown stretch: ' + info.unknown.join('|'));
+  must(info.blocked.join() === 'M-003:1/0,M-008:1/0,M-012:1/0', 'blocked/idle elements per mission: ' + info.blocked.join());
+  must(info.idle.length === 2 && info.idle.every((t) => /idle \d+d/.test(t)), 'M-007 idle gaps (between its two periods, and since the last): ' + info.idle.join('|'));
+  must(!/idle/.test(info.blockedClass.join()) && !/blocked/.test(info.idleClass.join()), `classes: ${info.blockedClass} / ${info.idleClass}`);
+  must(/blocked/.test(info.blockedText[0]), 'blocked text: ' + info.blockedText.join());
+  must(info.plan === 1, 'M-010 planned starts: ' + info.plan);
+  must(info.warn.some((w) => /^M-014 · Everyone on it is away 1–3 Dec/.test(w)), 'warnings: ' + info.warn.join('|'));
+  must(info.warnFirst, 'the warnings are not above the rows');
+  must(await todayInView(), 'today is not in view when the timeline opens');
+  await personShot('mission-timeline');
+  await click('#tl-labels g[data-open="M-007"]');
+  await waitFor(`!document.getElementById('pageview').hidden && document.title.startsWith('M-007')`, 4000, 'the M-007 page');
+  await toBoard();
+});
+
+check('40 mission page: its own cycle row over the mission life; the chosen layout and zoom survive a reload', async () => {
+  try { await cycleAndReload(); }
+  finally {
+    // leave the board as the other checks expect it, even when this one failed
+    await toBoard();
+    if (await ev(`!!document.querySelector('[data-zoom="quarter"]')`)) await click('[data-zoom="quarter"]');
+    await click(`.switch button[data-view="${viewBefore}"]`);
+    await waitFor(`document.querySelectorAll('.card').length > 0 && !document.getElementById('tl-scroll')`, 4000, 'the cards again');
+  }
+});
+async function cycleAndReload() {
+  await click('#tl-labels g[data-open="M-003"]');
+  await waitFor(`!document.getElementById('pageview').hidden && document.getElementById('cycle')`, 4000, 'the cycle row');
+  const info = await ev(`({
+    work: document.querySelectorAll('#cycle g.work').length, blocked: document.querySelectorAll('#cycle g.blocked').length, idle: document.querySelectorAll('#cycle g.idle').length,
+    rows: document.querySelectorAll('#cycle svg.lanes').length, names: [...document.querySelectorAll('#cycle g.work text')].map((t) => t.textContent),
+    first: document.querySelector('#cycle text.soft') ? document.querySelector('#cycle text.soft').textContent : '',
+  })`);
+  must(info.rows === 1 && info.work === 1 && info.blocked === 1 && info.idle === 0, 'M-003 cycle: ' + JSON.stringify(info));
+  must(info.names.join() === 'me', 'names on the cycle bar: ' + info.names.join());
+  await personShot('mission-cycle');
+  await toBoard();
+  await click('#tl-labels g[data-open="M-007"]');
+  await waitFor(`!document.getElementById('pageview').hidden && document.getElementById('cycle')`, 4000, 'the M-007 cycle row');
+  const idle = await ev(`[...document.querySelectorAll('#cycle g.idle')].map((g) => (g.querySelector('text') || {}).textContent || '')`);
+  must(idle.length === 2 && idle.every((t) => /idle \d+d/.test(t)), 'M-007 cycle idle gaps: ' + idle.join('|'));
+  await toBoard();
+  await click('#tl-labels g[data-open="M-001"]');
+  await waitFor(`!document.getElementById('pageview').hidden && document.title.startsWith('M-001')`, 4000, 'the M-001 page');
+  must(await ev(`!!document.getElementById('cycle-none') && !document.getElementById('cycle')`), 'a mission with no history should say so instead of an empty drawing');
+  await toBoard();
+  // layout and zoom persist, like the other layouts
+  await click('[data-zoom="year"]');
+  await waitFor(`localStorage.getItem('mission-board-zoom') === 'year'`);
+  await cdp.send('Page.reload');
+  await waitFor(`document.querySelector('#tl-scroll svg.lanes') && document.querySelector('.tlhead h2')`, 8000, 'the timeline after a reload');
+  const after = await ev(`({ view: localStorage.getItem('mission-board-view'), head: document.querySelector('.tlhead h2').textContent, year: document.querySelector('[data-zoom="year"]').getAttribute('aria-pressed'), pressed: document.querySelector('.switch button[aria-pressed="true"]').dataset.view })`);
+  must(after.view === 'timeline' && after.head === 'Mission timeline' && after.year === 'true' && after.pressed === 'timeline', 'after reload: ' + JSON.stringify(after));
+}
+
+check('31 mission page: period names, and a "who?" period filled in inline lands in mission.md', async () => {
+  await click('.card[data-id="M-014"]');
+  await waitFor(`!document.getElementById('pageview').hidden && document.querySelector('[data-pwho]')`);
+  const heads = await ev(`[...document.querySelectorAll('#heads li')].map((l) => l.textContent + (l.classList.contains('warn') ? ' [warn]' : ''))`);
+  must(heads.includes('Everyone on it is away 1–3 Dec [warn]'), 'heads: ' + heads.join('|'));
+  must(headerValue(await disk.mission('M-014'), 'periods') === '2026-11-02..', 'M-014 periods: ' + headerValue(await disk.mission('M-014'), 'periods'));
+  await typeInto('[data-pwho="0"]', 'Noa, Yael');
+  await enter();
+  await waitDisk(async () => /\(Noa, Yael\)/.test(headerValue(await disk.mission('M-014'), 'periods')), 4000, 'names in the periods line');
+  await waitFor(`!document.querySelector('[data-pwho]') && [...document.querySelectorAll('.pwho a[data-person]')].map((a) => a.dataset.person).join() === 'Noa,Yael'`, 4000, 'the names shown as links');
+  await shot('who-filled-in');
+});
+
+check('32 person page opens from a card name: lanes, recent and full history with a done mission', async () => {
+  await toBoard();
+  await click('.card[data-id="M-002"] a[data-person="Amir"]');
+  await waitFor(`!document.getElementById('pageview').hidden && document.getElementById('person-name')`);
+  const info = await ev(`({
+    name: document.getElementById('person-name').textContent, hash: location.hash, title: document.title,
+    labels: [...document.querySelectorAll('svg.lanes text.lanelabel')].map((t) => t.textContent),
+    bars: document.querySelectorAll('svg.lanes g.work').length, away: document.querySelectorAll('svg.lanes g.away').length,
+    recent: [...document.querySelectorAll('.hist > li')].map((l) => l.dataset.hist),
+    full: [...document.querySelectorAll('#fulllist li')].map((l) => l.textContent),
+    state: document.querySelector('.pagehead .state').textContent,
+  })`);
+  must(info.name === 'Amir' && info.hash === '#person=Amir', `name ${info.name} hash ${info.hash}`);
+  must(info.labels.join() === 'Missions,Absences,Plans', 'lane labels: ' + info.labels.join());
+  must(info.bars >= 4 && info.away >= 2, `${info.bars} work bars, ${info.away} absences drawn`);
+  must(info.recent.includes('M-007') && info.recent.includes('M-015'), 'recent history: ' + info.recent.join());
+  must(info.full.some((t) => t.startsWith('M-015 · Archive')), 'M-015 (done) is not in the full history: ' + info.full.join(' | '));
+  must(info.state === 'away, back Sun', 'today state: ' + info.state);
+  await personShot('person-page');
+});
+
+check('33 person page: an absence added there is written to person.md, then removed', async () => {
+  await setValue('form[data-form="away"] [name="from"]', '2027-02-08');
+  await setValue('form[data-form="away"] [name="to"]', '2027-02-09');
+  const ph = await ev(`document.querySelector('form[data-form="away"] [name="reason"]').placeholder`);
+  must(ph === 'vacation, sick, reserve duty, course', 'placeholder: ' + ph);
+  await typeInto('form[data-form="away"] [name="reason"]', 'course');
+  await click('form[data-form="away"] button[type="submit"]');
+  await waitDisk(async () => (await disk.read('people/amir/person.md')).includes('away: 2027-02-08..2027-02-09 | course'), 4000, 'the away line in person.md');
+  await waitFor(`[...document.querySelectorAll('.side .entry')].some((e) => e.textContent.includes('course'))`, 4000, 'the absence in the list');
+  await click('[data-rm-entry="away"][data-arg="2"]');
+  await waitDisk(async () => !(await disk.read('people/amir/person.md')).includes('2027-02-08'), 4000, 'the absence removed');
+});
+
+check('34 profile: the left date and the notes guard work on the person page', async () => {
+  await setValue('[data-pf="left"]', '2027-06-01');
+  await waitDisk(async () => /^left: 2027-06-01$/m.test(await disk.read('people/amir/person.md')), 4000, 'left: in person.md');
+  await setValue('[data-pf="left"]', '');
+  await waitDisk(async () => /^left:\s*$/m.test(await disk.read('people/amir/person.md')) || !/^left: 2027/m.test(await disk.read('people/amir/person.md')), 4000, 'left cleared');
+  await click('[data-edit-notes]');
+  await waitFor(`document.getElementById('notes-edit')`);
+  await cdp.send('Input.insertText', { text: 'Likes early meetings.\n' });
+  const agent = () => new Promise((resolve, reject) => execFile(process.execPath, [path.join(ROOT, 'app', 'missions.mjs'), '--data', dataDir, 'apply', 'Amir note: Agent says hello', '--by', 'glm'], (e, so, se) => (e ? reject(new Error(se || e.message)) : resolve())));
+  await agent();
+  await waitFor(`(() => { const n = document.getElementById('notes-notice'); return n && !n.hidden; })()`, 4000, 'the notice above the person notes');
+  conflictRefusals++;
+  await click('[data-edit-notes]');
+  await waitFor(`document.getElementById('notes-conflict')`, 4000, 'the choice between the two texts');
+  const text = await ev(`document.getElementById('notes-mine').value`);
+  must(text.includes('Likes early meetings.'), 'typed text lost: ' + text);
+  await click('[data-put-below]');
+  await waitFor(`document.getElementById('notes-edit')`);
+  await click('[data-edit-notes]');
+  await waitDisk(async () => { const t = await disk.read('people/amir/person.md'); return t.includes('Likes early meetings.') && t.includes('Agent says hello'); }, 4000, 'both texts in person.md');
+  await waitFor(`!document.getElementById('notes-edit') && document.querySelector('.notes').textContent.includes('Agent says hello')`);
+});
+
+check('35 the Team list shows everyone, opens a person page, and adds a person', async () => {
+  await toBoard();
+  await click('#teambtn');
+  await waitFor(`!document.getElementById('teampanel').hidden && document.querySelectorAll('#teamlist .teamrow').length === 5`);
+  const rows = await ev(`[...document.querySelectorAll('#teamlist .teamrow')].map((r) => r.querySelector('.nm').textContent + ': ' + r.querySelector('.st').textContent)`);
+  must(rows[0].startsWith('me: here') && rows.some((r) => r === 'Amir: away, back Sun') && rows[rows.length - 1] === 'reserve: outside people', 'rows: ' + rows.join(' | '));
+  await shot('team-list');
+  await typeInto('#team-new', 'Dara');
+  await click('#team-add');
+  await waitDisk(async () => (await disk.list('people')).includes('dara'), 4000, 'the new person folder');
+  await waitFor(`document.querySelectorAll('#teamlist .teamrow').length === 6`);
+  await click('#teamlist a[data-person="Dara"]');
+  await waitFor(`!document.getElementById('pageview').hidden && document.getElementById('person-name') && document.getElementById('person-name').textContent === 'Dara'`);
+  await waitFor(`document.querySelector('.hist .none, .sheet .none')`);
+  await click('[data-back]');
+  await waitFor(`document.getElementById('pageview').hidden`);
+  await ev(`document.getElementById('teampanel').hidden = true`);
+});
+
+check('36 #person=<name> opens the page, even with other letter case; the reserve page lists outsiders', async () => {
+  await ev(`location.hash = '#person=yael'`);
+  await waitFor(`document.getElementById('person-name') && document.getElementById('person-name').textContent === 'Yael'`, 8000, 'the Yael page');
+  await ev(`window.__old = true`);
+  await cdp.send('Page.reload');
+  await waitFor(`!window.__old && document.getElementById('person-name') && document.getElementById('person-name').textContent === 'Yael'`, 8000, 'the Yael page after a reload');
+  await ev(`location.hash = '#person=reserve'`);
+  await waitFor(`document.getElementById('person-name') && document.getElementById('person-name').textContent === 'Outside people'`, 8000, 'the reserve page');
+  const info = await ev(`({ side: document.querySelector('.side').textContent, labels: [...document.querySelectorAll('svg.lanes text.lanelabel')].map((t) => t.textContent), recent: [...document.querySelectorAll('.hist > li')].map((l) => l.dataset.hist) })`);
+  must(info.side.includes('Yossi') && info.side.includes('M-005'), 'outsiders: ' + info.side);
+  must(info.labels.join() === 'Missions', 'reserve lanes: ' + info.labels.join());
+  must(info.recent.includes('M-005'), 'reserve history: ' + info.recent.join());
+  await shot('reserve-page');
+  await ev(`location.hash = ''`);
+  await waitFor(`document.getElementById('pageview').hidden && document.querySelectorAll('.card').length > 0`, 8000, 'the board again');
+});
+
+check('37 /lib serves only history.mjs and format.mjs', async () => {
+  const codes = [];
+  for (const u of ['/lib/history.mjs', '/lib/format.mjs', '/lib/store.mjs', '/lib/', '/lib/..%2Fserver.mjs', '/lib/history.mjs/x']) codes.push((await fetch(base.replace(/\/$/, '') + u, { headers: { Cookie: nodeCookie }, redirect: 'manual' })).status);
+  must(codes.join() === '200,200,404,404,400,404', 'status codes: ' + codes.join());
+});
+
 check('17 no page exceptions or console errors', async () => {
   must(problems.length === 0, problems.join(' || '));
   must(refusals === 1 + conflictRefusals, `${refusals} refused requests were logged by Chrome, expected the one from check 6 and ${conflictRefusals} notes conflicts`);
   must(mailRefusals === 1, `${mailRefusals} refused mail uploads were logged by Chrome, expected exactly the one from check 21`);
+});
+
+// ---------- the lock (these run last: they leave the page and come back) ----------
+check('38 login page: a wrong password is refused, the right one opens the board, Lock goes back to the login page', async () => {
+  await click('#lock');
+  await waitFor(`location.pathname === '/login' && !!document.getElementById('loginform')`, 8000, 'the login page after Lock');
+  must(await ev(`getComputedStyle(document.body).backgroundColor !== 'rgba(0, 0, 0, 0)'`), 'the login page has no background');
+  must((await ev(`fetch('/api/state').then((r) => r.status)`)) === 401, 'the API still answered after Lock');
+  await shot('login');
+  await typeInto('#password', 'not the password');
+  await key('Enter', 'Enter', 13);
+  await waitFor(`/not right/.test(document.getElementById('loginmsg').textContent)`, 8000, 'the wrong-password sentence');
+  must(await ev(`location.pathname === '/login'`), 'a wrong password left the login page');
+  await cdp.send('Page.navigate', { url: base });
+  await logIn();
+  must(await ev(`location.pathname === '/' && !!document.getElementById('lock')`), 'the board did not open after login');
+});
+
+check('39 a 401 in the middle of a session (a restarted server) sends the board to the login page', async () => {
+  await cdp.send('Network.enable');
+  await cdp.send('Network.deleteCookies', { name: 'board_session', url: base });
+  await typeInto('#cmdtext', 'M-010 to top');
+  await click('#cmdgo');
+  await waitFor(`location.pathname === '/login' && !!document.getElementById('loginform')`, 8000, 'the login page after a 401');
+  must(lockedAnswers >= 2, `${lockedAnswers} locked answers were logged`);
+  await cdp.send('Page.navigate', { url: base });
+  await logIn();
 });
 
 // ---------- run ----------
@@ -708,6 +1035,7 @@ async function main() {
   try {
     dataDir = path.join(tmpRoot, 'data');
     await fs.cp(path.join(ROOT, 'sample-data'), dataDir, { recursive: true });
+    await writePasswordFile(dataDir, PASSWORD);
     dropDir = path.join(tmpRoot, 'drops');
     await fs.mkdir(dropDir);
     const laptop = buildMsg({ subject: 'Laptop order for Noa', senderName: 'Dana Example', senderSmtp: 'dana@example.org', body: 'Please order the laptop.', submitTime: new Date(Date.UTC(2026, 10, 20, 12)) });
@@ -739,14 +1067,17 @@ async function main() {
       if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') problems.push('console.error: ' + msg.params.args.map((a) => a.value ?? a.description).join(' '));
       // Chrome logs every HTTP 400 as a console error. Check 6 provokes exactly one refused change on purpose.
       const refusal = msg.method === 'Log.entryAdded' && /status of 400/.test(msg.params.entry.text) && /\/api\/apply$/.test(msg.params.entry.url || '');
-      if (refusal) refusals++;
+      // A locked board answers 401 on purpose (checks 38 and 39); Chrome logs those too.
+      if (msg.method === 'Log.entryAdded' && /status of 401/.test(msg.params.entry.text)) lockedAnswers++;
+      else if (refusal) refusals++;
       else if (msg.method === 'Log.entryAdded' && /status of 400/.test(msg.params.entry.text) && /\/api\/missions\/M-\d+\/mails\?/.test(msg.params.entry.url || '')) mailRefusals++;
       else if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') problems.push('log: ' + msg.params.entry.text + ' ' + (msg.params.entry.url || ''));
     });
     for (const d of ['Page', 'Runtime', 'Log']) await cdp.send(d + '.enable');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 1300, deviceScaleFactor: 1, mobile: false });
     await cdp.send('Page.navigate', { url: base });
-    await waitFor(`document.querySelectorAll('.card').length > 0`, 8000, 'the board to load');
+    await logIn();
+    nodeCookie = (await (await fetch(base + 'api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: PASSWORD }) })).headers.get('set-cookie')).split(';')[0];
 
     for (const c of checks) {
       try { await c.fn(); results.push({ name: c.name, ok: true }); console.log('PASS ' + c.name); }

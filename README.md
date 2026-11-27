@@ -10,9 +10,23 @@ Install Node.js 18 or newer on the work machine. Nothing else is needed. No inte
 
 ## Starting it
 
-Double-click `start.cmd`. A black window opens, the board starts, and your browser opens at `http://localhost:4173/` after a moment. Keep the window open while you use the board. Close the window to stop it.
+Double-click `start.cmd`. The first time, it asks you to choose a password (nothing shows while you type; type it twice). Then a black window stays open, the board starts, and your browser opens at `http://localhost:4173/` after a moment. Keep the window open while you use the board. Close the window to stop it.
+
+The browser asks for the password. The board stays open until you close the browser or press "Lock", next to the theme button. Restarting the board asks again.
 
 If the window shows a message and stays open, read it. If it says the port is in use, the board is probably already running in another window.
+
+## The password
+
+The password only keeps other people out of the board in your browser. The data folder itself is protected by your Windows login and disk encryption, and the command line does not ask for a password. The password is stored as a hash in `password.txt` in the data folder, and the daily backup copies it.
+
+To set a new password, or if you forgot it, run this in a command prompt, in the repository folder. It needs no old password:
+
+```
+node app\missions.mjs --data "%USERPROFILE%\missions-data" password
+```
+
+It asks twice and shows nothing while you type. The new password counts at once. If `password.txt` is deleted, the board refuses to start until you run this command.
 
 ## Where the data lives
 

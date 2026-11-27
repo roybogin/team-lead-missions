@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../server.mjs';
 import { attachMail, undoLast, readState, applyChanges, checkData } from '../lib/store.mjs';
-import { freshCopy, read, exists, tree, logEntries, file, TODAY } from './helpers.mjs';
+import { setTestPassword, loginCookie, freshCopy, read, exists, tree, logEntries, file, TODAY } from './helpers.mjs';
 import { buildMsg } from './cfb.mjs';
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -15,14 +15,22 @@ const opts = { by: 'test', today: TODAY };
 const noon = (y, m, d) => new Date(Date.UTC(y, m - 1, d, 12));
 const msgBytes = () => Buffer.from(buildMsg({ subject: 'Laptop order for Noa', senderName: 'Dana Example', senderSmtp: 'dana@example.org', body: 'Please order the laptop.', submitTime: noon(2026, 11, 20) }));
 
+// Starts a server on the copy with a password set, and logs in; `s.cookie` is what the requests below send.
+async function start(dir, opts = {}) {
+  await setTestPassword(dir);
+  const s = await startServer({ dataDir: dir, port: 0, ...opts });
+  s.cookie = await loginCookie(s.port);
+  return s;
+}
+
 async function withServer(fn) {
   const dir = await freshCopy();
-  const s = await startServer({ dataDir: dir, port: 0 });
+  const s = await start(dir);
   try { return await fn(s, dir); } finally { await s.close(); }
 }
 function req(s, p, { method = 'POST', headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
-    const r = http.request({ host: '127.0.0.1', port: s.port, path: p, method, headers, agent: false }, (res) => {
+    const r = http.request({ host: '127.0.0.1', port: s.port, path: p, method, headers: { ...(s.cookie ? { Cookie: s.cookie } : {}), ...headers }, agent: false }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => { const text = Buffer.concat(chunks).toString('utf8'); let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ } resolve({ status: res.statusCode, text, json }); });
