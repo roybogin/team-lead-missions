@@ -216,6 +216,13 @@ check('1 board loads: 14 open cards, 1 done, next mission headline', async () =>
   await shot('board-by-status');
 });
 
+check('1b card shows who we wait on and the partners', async () => {
+  const meta = await ev(`(document.querySelector('.card[data-id="M-003"] .who-with') || {}).textContent`);
+  must(meta === 'waiting on Dana in Legal · with Legal, Finance', `card line "${meta}"`);
+  const bare = await ev(`document.querySelector('.card[data-id="M-009"] .who-with') === null`);
+  must(bare, 'a mission with neither field shows an empty line');
+});
+
 check('2 by status: drag M-013 into Blocked / Short', async () => {
   await dragTo('.card[data-id="M-013"]', belowLast('.cell[data-status="blocked"][data-length="short"]'));
   await waitFor(`!!document.querySelector('.cell[data-status="blocked"][data-length="short"] .card[data-id="M-013"]')`, 4000, 'M-013 in the Blocked/Short square');
@@ -302,6 +309,8 @@ check('7 mission page M-003: title, note headings, 3 mails, links', async () => 
   must(info.notePaths >= 1, 'no copy-path button inside the notes');
   const fetched = await ev(`fetch('/files/M-003/mails/2026-11-09-questionnaire.eml').then((r) => r.status)`);
   must(fetched === 200, `original mail file answers ${fetched}`);
+  const line = await ev(`document.getElementById('statusline').textContent`);
+  must(line === 'Blocked on someone · waiting on Dana in Legal · with Legal, Finance', `status line "${line}"`);
   await shot('mission-page');
 });
 
