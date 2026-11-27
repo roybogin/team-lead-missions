@@ -930,6 +930,7 @@ async function barDrag(scroller, test, grip, days, opts = {}) {
   const x1 = x0 + days * spot.px;
   await mouse('mouseMoved', x0, spot.y, { button: 'none', buttons: 0 });
   await mouse('mousePressed', x0, spot.y);
+  if (opts.afterPress) { try { await opts.afterPress(); } catch (e) { await mouse('mouseReleased', x0, spot.y); throw e; } }
   for (let i = 1; i <= 4; i++) await mouse('mouseMoved', x0 + (x1 - x0) * i / 4, spot.y + (y1 - spot.y) * i / 4, { button: 'left', buttons: 1 });
   if (opts.beforeRelease) await opts.beforeRelease();
   await mouse('mouseReleased', x1, y1);
@@ -1097,6 +1098,36 @@ check('44 a work bar dragged on the mission timeline and on the person page chan
     await undoTo(clean, 'the person page drag');
   } finally {
     await toBoard();
+    await click(`.switch button[data-view="${viewBefore}"]`);
+    await waitFor(`document.querySelectorAll('.card').length > 0 && !document.getElementById('tl-scroll')`, 4000, 'the cards again');
+  }
+});
+
+check('47 a refresh from outside that arrives between pressing a bar and its first move does not redraw the timeline; it waits for the release', async () => {
+  await toBoard();
+  try {
+    await showTimeline('team');
+    await waitFor(`document.getElementById('tl-scroll').scrollLeft > 0`, 4000, 'the timeline to open scrolled');
+    const clean = await snapNoLog();
+    const title = (await ev(`fetch('/api/state').then((r) => r.json()).then((s) => s.missions.find((m) => m.id === 'M-004').title)`));
+    const setTitle = (t) => ev(`fetch('/api/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ changes: [{ type: 'set', id: 'M-004', field: 'title', value: ${JSON.stringify(t)} }] }) }).then((r) => r.status)`);
+    try {
+      await barDrag('#tl-scroll', `(m) => m.c === 'period' && m.id === 'M-007' && m.i === 1`, 'end', 2, {
+        afterPress: async () => {
+          await ev(`window.__svg47 = document.querySelector('#tl-scroll svg.lanes'); window.__g47 = document.querySelector('#tl-scroll g.b[data-drag]');`);
+          must((await setTitle('Moved by hand')) === 200, 'could not change the other mission');
+          await waitDisk(async () => (await disk.mission('M-004')).includes('Moved by hand'), 4000, 'the outside change on disk');
+          await new Promise((r) => setTimeout(r, 1800)); // longer than the server's 1 s poll: the event has reached the page by now
+          must((await ev(`document.querySelector('#tl-scroll svg.lanes') === window.__svg47 && document.contains(window.__g47)`)), 'the timeline was redrawn while a bar was held');
+        },
+      });
+      await waitDisk(async () => (await periodsOf('M-007')) === '2026-09-01..2026-09-19, 2026-10-20..2026-11-02 (Amir)', 4000, 'M-007 stretched after the refresh arrived mid-press');
+    } finally {
+      must((await setTitle(title)) === 200, 'could not put the title back');
+    }
+    await click('#undo'); await click('#undo');
+    await undoTo(clean, 'the title, the stretch and the title again');
+  } finally {
     await click(`.switch button[data-view="${viewBefore}"]`);
     await waitFor(`document.querySelectorAll('.card').length > 0 && !document.getElementById('tl-scroll')`, 4000, 'the cards again');
   }

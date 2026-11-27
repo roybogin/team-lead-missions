@@ -210,6 +210,7 @@ import { attachDrag } from './drag.js';
       const res = await api('/api/state', { cache: 'no-store' });
       const data = await res.json();
       if (!data || !data.missions) throw new Error('bad state');
+      if (barHeld) { pendingRefresh = true; return; }   // a bar was pressed while this was on its way: show it after the release
       const changed = setState(data);
       const firstLoad = !loaded;
       loaded = true;

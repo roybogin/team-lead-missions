@@ -117,7 +117,6 @@ export function attachDrag({ send, begin, end, verify, stale }) {
       if (Math.abs(dx) < MIN_MOVE && Math.abs(dy) < MIN_MOVE) return;
       c.moved = true;
       c.g.classList.add('dragging');
-      begin();
     }
     const band = c.meta.src ? bandAt(c.svg, e.clientY) : null;
     c.target = band && namesAfterDrop(c.meta, band.dataset.band) ? band.dataset.band : '';
@@ -128,7 +127,8 @@ export function attachDrag({ send, begin, end, verify, stale }) {
     const c = cur;
     stop();
     cur = null;
-    if (!c || !c.moved) return;
+    if (!c) return;
+    if (!c.moved) { end(); return; }
     swallow = true;      // the click that follows a drag must not open the mission
     setTimeout(() => { swallow = false; }, 0);
     const change = dragChange(c.meta, c.mode, c.d || 0, c.target);
@@ -145,7 +145,8 @@ export function attachDrag({ send, begin, end, verify, stale }) {
     const c = cur;
     stop();
     cur = null;
-    if (c && c.moved) { c.g.removeAttribute('transform'); restore(c, 0, 'cancel'); if (c.svg.querySelector('.band')) c.svg.querySelectorAll('.band.target').forEach((b) => b.classList.remove('target')); end(); }
+    if (c && c.moved) { c.g.removeAttribute('transform'); restore(c, 0, 'cancel'); if (c.svg.querySelector('.band')) c.svg.querySelectorAll('.band.target').forEach((b) => b.classList.remove('target')); }
+    if (c) end();
   }
   function onKey(e) { if (e.key === 'Escape' && cur) onCancel(); }
 
@@ -163,6 +164,7 @@ export function attachDrag({ send, begin, end, verify, stale }) {
       shapes: [...g.querySelectorAll('rect, line')].map((el) => (el.tagName === 'rect' ? { el, x: parseFloat(el.getAttribute('x')), w: parseFloat(el.getAttribute('width')) } : { el, x: parseFloat(el.getAttribute('x1')), w: parseFloat(el.getAttribute('x2')) })),
       home: meta.src ? svg.querySelector('.band[data-band="' + CSS.escape(meta.src) + '"]') : null,
     };
+    begin();   // from the press on, the page is not redrawn under the bar: it is held until the release
     window.addEventListener('pointermove', onMove, true);
     window.addEventListener('pointerup', onUp, true);
     window.addEventListener('pointercancel', onCancel, true);
