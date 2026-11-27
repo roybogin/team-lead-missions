@@ -223,6 +223,12 @@ svg.lanes .future { fill: var(--wash); opacity: 0.55; }
 svg.lanes .dash { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 4 3; }
 svg.lanes g.b { cursor: default; }
 svg.lanes g[data-open], svg.lanes g[data-person] { cursor: pointer; }
+svg.lanes g.b[data-drag] { cursor: grab; }
+svg.lanes g.b.dragging { cursor: grabbing; opacity: 0.85; }
+svg.lanes g.plan rect.dash, svg.lanes g.away rect { pointer-events: all; }
+svg.lanes rect.hit { fill: transparent; }
+svg.lanes .band { fill: transparent; pointer-events: none; }
+svg.lanes .band.target { fill: var(--wash); }
 .hist { list-style: none; margin: 0; padding: 0; }
 .hist > li { border-top: 1px solid var(--line); padding: 8px 0; }
 .hist > li:first-child { border-top: 0; }

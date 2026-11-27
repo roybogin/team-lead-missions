@@ -98,12 +98,12 @@ export function staleAbsences(p, today) {
 const openMissions = (state) => state.missions.filter((m) => m.status !== 'done');
 
 // One stretch of work: a period of one mission seen from one person.
-function stretchFor(m, p, person, names, today, who) {
+function stretchFor(m, p, person, names, today, who, idx) {
   const end = !p.to || p.to > today ? today : p.to;
   const absent = person ? absentWorkdays(person, p.from, end) : [];
   const span = end >= p.from ? workdaysBetween(p.from, end) : 0;
   return {
-    id: m.id, title: m.title, status: m.status,
+    id: m.id, title: m.title, status: m.status, idx, people: p.people,
     from: p.from, to: p.to, open: !p.to, end,
     who: who || '',
     coworkers: names,
@@ -132,16 +132,16 @@ export function stretches(state, name, today) {
   const outsider = same(name, RESERVE);
   const out = [];
   for (const m of state.missions) {
-    for (const p of m.periods) {
+    for (const [pi, p] of m.periods.entries()) {
       if (!p.people) continue;
       const names = p.people;
       if (outsider) {
         for (const n of names) {
           const r = reserveName(n);
-          if (r) out.push(stretchFor(m, p, null, names.filter((x) => x !== n), today, r.name));
+          if (r) out.push(stretchFor(m, p, null, names.filter((x) => x !== n), today, r.name, pi));
         }
       } else if (names.some((n) => same(n, name))) {
-        out.push(stretchFor(m, p, person, names.filter((n) => !same(n, name)), today, ''));
+        out.push(stretchFor(m, p, person, names.filter((n) => !same(n, name)), today, '', pi));
       }
     }
   }
@@ -164,11 +164,11 @@ const planText = (name, from) => `Planned for ${name}` + (from ? ` (from ${short
 // The `next:` plans of one person, for missions that are still open.
 export function plansOf(state, p, today) {
   const out = [];
-  for (const n of p.next || []) {
+  for (const [idx, n] of (p.next || []).entries()) {
     const m = state.missions.find((x) => x.id === n.id);
     if (!m || m.status === 'done') continue;
     out.push({
-      person: p.name, id: m.id, title: m.title, from: n.from,
+      person: p.name, id: m.id, title: m.title, from: n.from, idx,
       overdue: !!n.from && n.from < today,
       bar: planBar(m, n.from),
       text: planText(p.name, n.from),
@@ -253,7 +253,7 @@ export function missionNotes(state, id, today) {
 export function missionHistory(state, id, today) {
   const m = state.missions.find((x) => x.id === id);
   if (!m) return null;
-  const segs = m.periods.map((p) => {
+  const segs = m.periods.map((p, idx) => {
     const end = !p.to || p.to > today ? today : p.to;
     const named = p.people !== null;
     const worked = {};
@@ -263,9 +263,9 @@ export function missionHistory(state, id, today) {
       worked[n] = count;
     }
     const workers = Object.keys(worked).filter((n) => worked[n] > 0);
-    return { from: p.from, to: p.to, open: !p.to, end, unknown: !named, names: p.people, workers, thickness: named ? workers.length : null, workdays: worked };
+    return { idx, from: p.from, to: p.to, open: !p.to, end, unknown: !named, names: p.people, workers, thickness: named ? workers.length : null, workdays: worked };
   });
-  const blocked = m.blocked.map((r) => ({ kind: 'blocked', from: r.from, to: r.to, end: !r.to || r.to > today ? today : r.to, open: !r.to }));
+  const blocked = m.blocked.map((r, idx) => ({ idx, kind: 'blocked', from: r.from, to: r.to, end: !r.to || r.to > today ? today : r.to, open: !r.to }));
   const covered = [...segs.map((s) => ({ from: s.from, to: s.end })), ...blocked.map((b) => ({ from: b.from, to: b.end }))]
     .filter((r) => r.to >= r.from).sort(byFrom);
   const idle = [];

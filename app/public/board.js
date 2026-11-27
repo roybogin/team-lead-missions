@@ -5,6 +5,7 @@ import * as H from '/lib/history.mjs';
 import { reserveName, shortDate, addDays } from '/lib/format.mjs';
 import { drawLanes, drawMissionRows, widthFor, missionColor, esc } from './lanes.js';
 import * as TL from './timelines.js';
+import { attachDrag } from './drag.js';
 
 (function () {
   const STATUSES = [
@@ -32,6 +33,7 @@ import * as TL from './timelines.js';
   let pageId = null;
   let personName = null;    // the person page that is open, as the person file spells the name
   let drag = null;
+  let barHeld = false;      // a timeline bar is being dragged: refreshes from outside wait
   let editingNotes = false;
   let notesDraft = '';
   let notesBase = '';       // the notes text the editor started from; sent as `expect`
@@ -216,7 +218,7 @@ import * as TL from './timelines.js';
     });
   }
   const onPage = () => !!(pageId || personName);
-  const blocked = () => !!drag || fileDragOn || (onPage() && (editingNotes || touched));
+  const blocked = () => !!drag || barHeld || fileDragOn || (onPage() && (editingNotes || touched));
   const sameNotes = (s) => String(s == null ? '' : s).replace(/\r\n|\r/g, '\n').replace(/\s+$/, '');
   // While the notes editor is open a refresh does not redraw the page; it only checks whether the notes changed on disk.
   function peekNotes() {
@@ -771,17 +773,18 @@ import * as TL from './timelines.js';
           kind: 'work', from: s.from, to: s.end, sub: i, color: missionColor(g.id),
           after: s.end === lastEnd ? g.id + who : '',
           title: g.id + ' ' + g.title + ': ' + rangeOf(s.from, s.to) + (s.open ? ' (still going)' : '') + (s.who ? ' · ' + s.who : '') + ' · with ' + (s.coworkers.length ? s.coworkers.map(plainName).join(', ') : 'nobody'),
-          attrs: { 'data-open': g.id }
+          attrs: { 'data-open': g.id },
+          drag: { c: 'period', id: g.id, i: s.idx, from: s.from, to: s.to, end: s.end, edges: s.open ? 's' : 'se' }
         });
       });
     });
     lanes.push({ label: 'Missions', items: stretches });
     if (h.reserve) return lanes;
-    const away = h.away.map((a) => ({ kind: 'away', from: a.from, to: a.to, text: a.reason, title: h.name + ': ' + (a.reason || 'away') + ' ' + rangeOf(a.from, a.to) }));
+    const away = h.away.map((a, i) => ({ kind: 'away', from: a.from, to: a.to, text: a.reason, title: h.name + ': ' + (a.reason || 'away') + ' ' + rangeOf(a.from, a.to), drag: { c: 'away', name: h.name, i, from: a.from, to: a.to, end: a.to, edges: a.to ? 'se' : 's' } }));
     if (h.left) away.push({ kind: 'away', from: addDays(h.left, 1), to: '', text: 'left', title: h.name + ' left on ' + shortDate(h.left) });
     lanes.push({ label: 'Absences', items: away });
     const plans = h.events.map((ev) => ({ kind: 'event', sub: 0, from: ev.from, to: ev.to || ev.from, after: ev.text, title: ev.text + ' ' + rangeOf(ev.from, ev.to) }));
-    h.plans.forEach((pl) => { if (pl.bar) plans.push({ kind: 'plan', sub: h.events.length ? 1 : 0, from: pl.bar.from, to: pl.bar.to, overdue: pl.overdue, color: missionColor(pl.id), text: pl.id + ' planned', title: pl.text + ': ' + pl.id + ' ' + pl.title + (pl.overdue ? ' (the date has passed)' : ''), attrs: { 'data-open': pl.id } }); });
+    h.plans.forEach((pl) => { if (pl.bar) plans.push({ kind: 'plan', sub: h.events.length ? 1 : 0, from: pl.bar.from, to: pl.bar.to, overdue: pl.overdue, color: missionColor(pl.id), text: pl.id + ' planned', title: pl.text + ': ' + pl.id + ' ' + pl.title + (pl.overdue ? ' (the date has passed)' : ''), attrs: { 'data-open': pl.id }, drag: { c: 'next', name: h.name, id: pl.id, i: pl.idx, from: pl.from, to: '', end: pl.bar.to, edges: '' } }); });
     lanes.push({ label: 'Plans', items: plans });
     return lanes;
   }
@@ -1090,6 +1093,8 @@ import * as TL from './timelines.js';
       }
     });
   }
+
+  attachDrag({ send, begin: () => { barHeld = true; }, end: () => { barHeld = false; flushPending(); } });
 
   /* ---- start ---- */
   const savedView = store.get('view'), savedTheme = store.get('theme');
