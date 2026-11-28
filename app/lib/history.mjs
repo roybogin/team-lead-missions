@@ -29,9 +29,9 @@ const isReserve = (p) => !!p && same(p.name, RESERVE);
 
 // ---- days ----
 
-export const awayOn = (p, d) => !!p && p.away.some((a) => a.from <= d && (!a.to || d <= a.to));
+const awayOn = (p, d) => !!p && p.away.some((a) => a.from <= d && (!a.to || d <= a.to));
 // After the last day on the team a person counts like someone away (their name may still sit in open periods).
-export const goneOn = (p, d) => !!p && !!p.left && d > p.left;
+const goneOn = (p, d) => !!p && !!p.left && d > p.left;
 export const absentOn = (p, d) => !!p && !isReserve(p) && (awayOn(p, d) || goneOn(p, d));
 
 // Absent workdays of a person from..to, as a list of days.
@@ -89,7 +89,7 @@ export function absenceNote(p, today) {
 }
 
 // An absence without an end that began more than 5 workdays ago: probably forgotten.
-export function staleAbsences(p, today) {
+function staleAbsences(p, today) {
   return (p.away || []).filter((a) => !a.to && a.from < today && workdaysBetween(a.from, today) > 5);
 }
 
@@ -178,7 +178,7 @@ export function plansOf(state, p, today) {
 }
 
 // The plans that name one mission.
-export function plansFor(state, id, today) {
+function plansFor(state, id, today) {
   const m = state.missions.find((x) => x.id === id);
   if (!m || m.status === 'done') return [];
   return (state.people || []).flatMap((p) => plansOf(state, p, today).filter((x) => x.id === id));

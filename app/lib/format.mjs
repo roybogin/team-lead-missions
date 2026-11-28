@@ -18,7 +18,7 @@ export const STATUS_KEYS = STATUSES.map((s) => s.key);
 export const LENGTH_KEYS = LENGTHS.map((l) => l.key);
 
 // Header keys the program knows, in the order new lines are placed.
-export const KNOWN_KEYS = ['title', 'status', 'length', 'people', 'waiting', 'due', 'partners', 'periods', 'blocked', 'created', 'link'];
+const KNOWN_KEYS = ['title', 'status', 'length', 'people', 'waiting', 'due', 'partners', 'periods', 'blocked', 'created', 'link'];
 
 const squash = (s) => String(s == null ? '' : s).trim().toLowerCase().replace(/\s+/g, ' ');
 
@@ -342,11 +342,11 @@ export function missionProblems(doc) {
 // ---- people ----
 
 // Header keys of person.md, in the order new lines are placed.
-export const PERSON_KEYS = ['name', 'away', 'next', 'goal', 'event', 'left', 'created'];
-export const PERSON_KEYWORDS = ['away', 'next', 'goal', 'event', 'note', 'notes', 'left', 'rename', 'person'];
+const PERSON_KEYS = ['name', 'away', 'next', 'goal', 'event', 'left', 'created'];
+const PERSON_KEYWORDS = ['away', 'next', 'goal', 'event', 'note', 'notes', 'left', 'rename', 'person'];
 export const RESERVE = 'reserve';
 // Sunday to Thursday (0 = Sunday). The one place that says which days are workdays.
-export const WORK_DAYS = [0, 1, 2, 3, 4];
+const WORK_DAYS = [0, 1, 2, 3, 4];
 const REPEATED = ['away', 'next', 'goal', 'event'];
 const BAD_NAME_CHARS = /[,()|:/+&]/;
 

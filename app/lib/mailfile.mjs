@@ -186,7 +186,7 @@ function splitEntity(s) {
 const header = (h, key) => (h.get(key) || [])[0] || '';
 
 // RFC 2047 encoded words; raw 8-bit header text is read as UTF-8, else windows-1252.
-export function decodeHeader(value) {
+function decodeHeader(value) {
   const s = String(value || '');
   const re = /=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?=/g;
   let out = '', last = 0, m, pend = null;
@@ -348,7 +348,7 @@ const ENDOFCHAIN = 0xfffffffe;
 const FREESECT = 0xffffffff;
 
 // Opens an OLE2 compound file. Returns { entries, children(i), read(entry) }.
-export function openCompoundFile(buf, label = 'The file') {
+function openCompoundFile(buf, label = 'The file') {
   const bad = (why) => new MailError(`${label} could not be read: the file is damaged (${why}).`);
   if (buf.length < 512) throw bad('it ends too early');
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);

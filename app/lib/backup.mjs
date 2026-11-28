@@ -8,7 +8,7 @@ const DATED = /^\d{4}-\d{2}-\d{2}$/;
 const isDated = (name) => DATED.test(name) && isDate(name);
 
 // Default place: a "backups" folder beside the data folder.
-export function defaultBackupDir(dataDir) {
+function defaultBackupDir(dataDir) {
   return path.join(path.dirname(path.resolve(dataDir)), 'backups');
 }
 
