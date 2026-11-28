@@ -42,7 +42,7 @@ The user's own checklist for the first run is the "First run on the work machine
 
 ## Tests on Windows
 
-- Unit and server tests, Node 18+: `node --test app/test/` (expect all to pass; 222 on Linux at the last run).
+- Unit and server tests, Node 18+: `node --test app/test/` (expect all to pass; 222 on Linux at the last run). Verified only on Node 22. Node 18/20 scan the whole `test` folder and run every `.mjs` in it, including `ui-check.mjs` (guarded by `NODE_TEST_CONTEXT`, so it does nothing there), `helpers.mjs` and `cfb.mjs` (no side effects beyond a cleanup hook). That is reasoned, not tested on Node 18/20; if the run there shows extra files or failures, say so.
 - Browser checks drive a real Chromium over the DevTools protocol: `node app/test/ui-check.mjs`. It needs Node 22 (it uses the built-in `WebSocket`) and a Chromium browser given by `CHROME`. The default is `/usr/bin/google-chrome`, which does not exist on Windows, so always set `CHROME`.
 
 PowerShell, Chrome:

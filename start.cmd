@@ -76,7 +76,7 @@ rem A failed backup is reported but does not stop the board.
 node app\missions.mjs --data "%DATA%" backup
 if errorlevel 1 echo Warning: today's backup could not be made. The board will still start.
 
-rem Step 8. In the background, wait about 2 seconds and then open the board in the default browser.
+rem Step 8. In the background, wait about 2.5 seconds and then open the board in the default browser.
 start "" /b node -e "setTimeout(()=>require('child_process').exec('start http://localhost:4173/'),2500)"
 
 rem Step 9. Run the board. This keeps running until you close this window or press Ctrl+C.

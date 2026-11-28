@@ -1352,4 +1352,4 @@ async function main() {
   }
   process.exit(exitCode);
 }
-main();
+if (!process.env.NODE_TEST_CONTEXT) main(); // the test runner (Node 18/20 scan the test folder) must not start Chrome
