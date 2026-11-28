@@ -34,7 +34,7 @@ The user's own checklist for the first run is the "First run on the work machine
 
 - DESIGN.md is the contract: change it before changing behaviour.
 - Test first: write the failing test, then the code.
-- One git branch per feature. Run both suites (see below) before calling it done.
+- The bundle starts checked out on `main` (the only branch). Branch each feature from `main` (`git switch -c feat/name`), one branch per feature. Run both suites (see below) before calling it done.
 - A separate review pass (a fresh look at the diff, ideally by another agent or session) before merging.
 - An agent changes missions only through the CLI's small named changes (see AGENT-GUIDE.md), never by rewriting whole mission files. Real data stays out of the repo.
 - Backlog: keep TODO.md current. When a task is done, move it to TODO-ARCHIVE.md with the date in the heading and the lines `Outcome:`, `Checked:` (commands and counts), `Unverified:` (what you could not test, such as Windows items). Copy the style of existing entries.

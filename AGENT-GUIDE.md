@@ -113,7 +113,7 @@ node app/missions.mjs --data "DATA_FOLDER" apply "M-003 period remove: 1" --by g
 node app/missions.mjs --data "DATA_FOLDER" apply "M-003 mail: Section 4 draft | Dana | 2026-11-24 | The draft is on the share." --by glm
 node app/missions.mjs --data "DATA_FOLDER" apply "M-003 mail remove: 2026-11-24-section-4-draft.md" --by glm
 node app/missions.mjs --data "DATA_FOLDER" apply "M-003 attach: MAIL_FILE" --by glm
-node app/missions.mjs --data "DATA_FOLDER" apply "M-003 note edit: She said end of next week. => She is out till Monday." --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 note edit: Finance owns question 31 => Finance and Legal share question 31" --by glm
 ```
 
 What each one means:
@@ -146,7 +146,7 @@ The person says: "Dana sent section 4 of the audit, so we're working on it again
 node app/missions.mjs --data "DATA_FOLDER" find audit
 node app/missions.mjs --data "DATA_FOLDER" find certificates
 node app/missions.mjs --data "DATA_FOLDER" show M-003
-node app/missions.mjs --data "DATA_FOLDER" apply "M-003 status: working" "M-003 waiting on: none" "M-003 above M-001" "M-003 add Yael" "M-003 note edit: Section 4 is waiting on Dana. She is out till Monday. => Section 4 arrived from Dana." --by glm
+node app/missions.mjs --data "DATA_FOLDER" apply "M-003 status: working" "M-003 waiting on: none" "M-003 above M-001" "M-003 add Yael" "M-003 note edit: Section 4 is waiting on Dana. She said end of next week. => Section 4 arrived from Dana." --by glm
 ```
 
 4. Report what the output says in one or two sentences: "The audit is being worked on, waits on nobody, is now just above the certificates, Yael is on it, and the notes say section 4 arrived."
