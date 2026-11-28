@@ -301,6 +301,7 @@ On the board, a drag carrying files is a mail drop (told apart from a card drag 
 
 - `start.cmd` checks for Node.js, picks the data folder (`MISSIONS_DATA`, else `%USERPROFILE%\missions-data`, created empty on first run), asks for a password when `password.txt` is missing, makes the daily backup, starts the server on port 4173 and opens the browser.
 - `node app/missions.mjs backup [--to <dir>] [--keep <n>]` copies the data folder once per day to a `backups` folder beside it (never inside it), under a dated name, and keeps the newest 14. A copy is made under a temporary name and renamed when complete.
+- `scripts/bundle.sh [--ref <ref>] [--out <dir>]` builds the zip for the work machine: a clone of the committed ref (default `main`) checked out as `main`, with history, no other branches and no remote, written to `dist/team-lead-missions-<date>-<sha>.zip`. Before zipping it checks that the checkout is clean, the entry files and `sample-data/` are there, `.cmd` / `.bat` files are CRLF, and `data/`, `backups/`, `.claude/` and `CLAUDE.local.md` are absent. A change that alters what the work machine needs updates the script and this line together.
 - `README.md` is for the person; `AGENT-GUIDE.md` is the complete instruction for the AI agent on that machine. A test runs every command in the guide against the sample, so the guide cannot drift from the tool.
 
 ## Board (`app/public/`)

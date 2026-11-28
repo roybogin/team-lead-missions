@@ -9,3 +9,6 @@ CLAUDE.local.md
 /data/
 /backups/
 node_modules/
+
+# Work-machine bundles (scripts/bundle.sh)
+/dist/

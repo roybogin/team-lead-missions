@@ -26,6 +26,7 @@ What I look at when choosing a mission: length, status (can start, being worked 
 - `app/` — server, command line, library, board page, tests.
 - `sample-data/` — invented missions used by tests and demos.
 - `prototype/` — the throwaway board the design grew from; reference only.
+- `scripts/bundle.sh` — builds the zip that carries the repository to the work machine.
 - `docs/` — [DESIGN.md](docs/DESIGN.md), backlog in [TODO.md](docs/TODO.md), finished work in [TODO-ARCHIVE.md](docs/TODO-ARCHIVE.md).
 
 ## Working here
@@ -33,3 +34,4 @@ What I look at when choosing a mission: length, status (can start, being worked 
 - On the work machine, read [docs/HANDOFF.md](docs/HANDOFF.md) first.
 - Run all tests: `node --test app/test/`
 - Run the board on the sample: `node app/server.mjs --data sample-data` (copy the sample first if you will change it).
+- Bundle for the work machine: `scripts/bundle.sh` (Linux, needs `zip`) zips committed `main` into `dist/`. It bundles whatever git tracks, so new tracked files need nothing. Update the script, its checks and its line under "Running on the work machine" in [DESIGN.md](docs/DESIGN.md) in the same change when you add something the work machine needs outside git, something that must stay out, a new required file, or a line-ending rule; then run it once to see it pass.
