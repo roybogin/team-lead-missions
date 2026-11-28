@@ -138,7 +138,7 @@ Every modification goes through one function that takes a list of changes, check
 | `move` | `id`, `where` (`above`, `below`), `other` | Place the mission directly above or below another in the importance order. |
 | `rank` | `id`, `to` (`top`, `bottom`, or a 1-based position), or `up` or `down` (a number of places) | Place the mission at that position among open missions, or move it that many places; a move past the top or the bottom stops there. |
 | `person` | `id`, `add` or `remove` (a name) | Add or remove one person. |
-| `note` | `id`, `text` | Append text to the notes on a new line, starting with the day it was added and a colon (`2026-11-27: talk to Dana first`; the day is the server's today). a text that already starts with `YYYY-MM-DD:` gets no second date; `notes` adds no date. |
+| `note` | `id`, `text` | Append text to the notes on a new line, starting with the day it was added and a colon (`2026-11-27: talk to Dana first`; the day is the server's today). A text that already starts with `YYYY-MM-DD:` gets no second date; `notes` adds no date. |
 | `notes` | `id`, `text`, optional `expect`; or `id`, `find`, `replace` | Replace the whole notes, or replace the one place where `find` appears (refused when it appears nowhere or more than once; an empty `replace` deletes it). With `expect` (the text the editor started from), refuse if the notes changed meanwhile; the refusal carries `code: "notes-changed"` and the current `notes`, which the server passes through in its 400 answer. Line endings and trailing whitespace are ignored in the comparison. |
 | `period` | `id`, `add` `{from,to}` or `set` `{index,from,to}` or `remove` `index` | Edit the work periods. An open period (no end) is refused on a mission that is not `working`, and a second open period is refused: `check` reports both, so they are never written. |
 | `link` | `id`, `add` `{name,target}` or `remove` (index, or a name or target) | Edit links. A name matches regardless of case; it is refused when it matches no link or several. |
@@ -246,7 +246,7 @@ Settled while building it:
 ## Command line (`app/missions.mjs`)
 
 ```
-node app/missions.mjs [--data <dir>] list [--status <s>] [--length <l>]
+node app/missions.mjs [--data <dir>] list [--status <s>] [--length <l>] [--all]
 node app/missions.mjs [--data <dir>] show <id> [--json]
 node app/missions.mjs [--data <dir>] find <words> …
 node app/missions.mjs [--data <dir>] apply "<change line>" ["<change line>" …] [--by <name>]
@@ -256,6 +256,8 @@ node app/missions.mjs [--data <dir>] check
 node app/missions.mjs [--data <dir>] people
 node app/missions.mjs [--data <dir>] person <name> [--json]
 node app/missions.mjs [--data <dir>] away [--days <n>]
+node app/missions.mjs [--data <dir>] backup [--to <dir>] [--keep <n>]
+node app/missions.mjs [--data <dir>] password
 ```
 
 `people` prints one line per person: name, today's state (away until…, left), missions now. `person` prints the profile, absences, plans, the last 12 months of work in detail (each stretch with dates, co-workers and workdays) and the full list of missions ever worked on; `--json` prints the same as one object. `away` lists who is away today and in the next `n` days (default 14), then the "everyone away" warnings. `show <id>` also prints period names, blocked ranges, absence notes, and the people who have it in `next:`. The agent guide treats vague phrases such as "after New Year" as no date: it writes the `next:` line undated and says so. `check` prints warnings after problems and still exits 0 when there are only warnings.
@@ -281,6 +283,8 @@ node app/missions.mjs [--data <dir>] away [--days <n>]
 | `POST /api/open` | Opens a file with the system's default program, as a double-click would. Body is `{id, link:<index>}`, `{id, mail:<file name>}` or `{id, note:<path in the notes>}`; the server looks the target up in the mission and never accepts a bare path. Requires an `Origin` header equal to the server's own. Only absolute paths; program and script extensions are refused; opened with `explorer.exe` (Windows), `xdg-open` or `open`, as one argument, never through a shell. |
 | `POST /api/mails/new?name=<file>` | Creates a mission from a dropped mail (status `start`, length `short`, title = subject) with the mail attached. |
 
+The login routes (`GET /login`, `POST /api/login`, `POST /api/logout`) are described under Protection.
+
 A wrong method on a known route is a 405. `POST /api/undo` needs no body.
 
 Ids and file names from requests are validated against the pattern and resolved inside the data folder; anything else is a 400.
@@ -295,7 +299,7 @@ On the board, a drag carrying files is a mail drop (told apart from a card drag 
 
 ## Running on the work machine
 
-- `start.cmd` checks for Node.js, picks the data folder (`MISSIONS_DATA`, else `%USERPROFILE%\missions-data`, created empty on first run), makes the daily backup, starts the server on port 4173 and opens the browser.
+- `start.cmd` checks for Node.js, picks the data folder (`MISSIONS_DATA`, else `%USERPROFILE%\missions-data`, created empty on first run), asks for a password when `password.txt` is missing, makes the daily backup, starts the server on port 4173 and opens the browser.
 - `node app/missions.mjs backup [--to <dir>] [--keep <n>]` copies the data folder once per day to a `backups` folder beside it (never inside it), under a dated name, and keeps the newest 14. A copy is made under a temporary name and renamed when complete.
 - `README.md` is for the person; `AGENT-GUIDE.md` is the complete instruction for the AI agent on that machine. A test runs every command in the guide against the sample, so the guide cannot drift from the tool.
 
